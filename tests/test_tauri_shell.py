@@ -276,5 +276,14 @@ def test_tauri_resource_manifest_pins_only_external_runtime_binaries() -> None:
     assert "Get-FileHash" in prepare_script
     assert "SHA-256 verification" in prepare_script
     assert "runtime\\tauri-payload" in prepare_script
-    assert "Copy-Item -LiteralPath $qdrantSource" in prepare_script
+    copy_call = "Copy-PinnedRuntimeFile -Source $qdrantSource -Destination $qdrantDestination"
+    assert copy_call in prepare_script
+    body = prepare_script.split("function Copy-PinnedRuntimeFile {", 1)[1]
+    copy_helper = body.split("\n}", 1)[0]
+    assert "Get-FileHash -LiteralPath $Source -Algorithm SHA256" in copy_helper
+    assert "Copy-Item -LiteralPath $Source -Destination $Destination" in copy_helper
+    check = "Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash -ne $sourceHash"
+    assert check in copy_helper
+    compare = "(Get-Sha256 -Path $qdrantDestination) -ne (Get-Sha256 -Path $qdrantSource)"
+    assert compare in prepare_script
     assert "node_modules\\npm\\bin\\npm-cli.js" in prepare_script

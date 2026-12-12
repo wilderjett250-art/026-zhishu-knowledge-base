@@ -120,7 +120,10 @@ def _completed_exports(
         for row in rows:
             if not isinstance(row, dict):
                 raise ValueError("Invalid Weport export record")
-            if row.get("format") != "xlsx":
+            # Weport 1.3.3 records the UI format ("excel"), not the extension.
+            # Both spellings still require an actual .xlsx inside the selected root.
+            native_excel = row.get("format") == "excel"
+            if not native_excel and row.get("format") != "xlsx":
                 continue
             ts = row.get("exportTime")
             if type(ts) is not int or not 0 < ts <= now_ms:
@@ -131,8 +134,10 @@ def _completed_exports(
             if not path.is_relative_to(root) or path.suffix.lower() != ".xlsx":
                 continue  # Never touch Weport's unrelated manual exports.
             count = row.get("messageCount")
-            if type(count) is not int or count <= 0:
-                raise ValueError("Weport did not provide a completed, nonempty XLSX export")
+            # Native messageCount is a session hint, not the filtered row count.
+            # Zero is valid only for native hints; the reader still requires real rows.
+            if type(count) is not int or count < 0 or (not native_excel and count == 0):
+                raise ValueError("Invalid Weport message count")
             candidate = CompletedExport(session, path, ts, count, 0)
             key = candidate.identity
             if key in found or (ts == frontier and key in already_done):
@@ -157,6 +162,7 @@ def run_weport_inbox(
     *,
     now_ms: int,
     min_free_bytes: int,
+    daily_boundary_ms: int | None = None,
 ) -> dict[str, Any]:
     """Import files only. A missing producer receipt is not 'no new messages'."""
     progress.update(provider="weport", error_code="weport_catalog_failed")
@@ -168,7 +174,13 @@ def run_weport_inbox(
         candidate_sessions=len(covered), imported_messages=0,
         duplicate_messages=0, failed_sessions=0,
     )
-    if covered != set(expected_sessions):
+    # A single newer export must not advance the shared cursor past another
+    # session's late file. Old-only catch-up remains importable, never daily success.
+    fresh = (
+        {item.session_id for item in pending if item.time_ms >= daily_boundary_ms}
+        if daily_boundary_ms is not None else set()
+    )
+    if covered != set(expected_sessions) or (fresh and fresh != covered):
         return {**progress, "status": "failed", "error_code": "weport_waiting_for_export"}
 
     data_root = knowledge_system.settings.data_root

@@ -126,12 +126,14 @@ def daily_import_is_enabled(knowledge_system: KnowledgeSystem) -> bool:
     return bool(state and state.get("enabled"))
 
 
-def run_daily_import(knowledge_system: KnowledgeSystem) -> dict[str, Any]:
+def run_daily_import(
+    knowledge_system: KnowledgeSystem, *, daily_boundary_ms: int | None = None,
+) -> dict[str, Any]:
     # Keep known progress even if saving state or cleaning copies fails after
     # messages were committed. Never put exception text or session names here.
     progress: dict[str, Any] = {"error_code": "weflow_authorization_failed"}
     try:
-        return _run_daily_import(knowledge_system, progress)
+        return _run_daily_import(knowledge_system, progress, daily_boundary_ms=daily_boundary_ms)
     except Exception as exc:
         return {
             **progress,
@@ -146,6 +148,8 @@ def run_daily_import(knowledge_system: KnowledgeSystem) -> dict[str, Any]:
 def _run_daily_import(
     knowledge_system: KnowledgeSystem,
     progress: dict[str, Any],
+    *,
+    daily_boundary_ms: int | None = None,
 ) -> dict[str, Any]:
     state = _load_state(knowledge_system)
     if state is None or not state.get("enabled"):
@@ -162,6 +166,7 @@ def _run_daily_import(
         result = run_weport_inbox(
             knowledge_system, state, progress, now_ms=_now_ms(),
             min_free_bytes=MIN_FREE_BYTES_FOR_IMPORT,
+            daily_boundary_ms=daily_boundary_ms,
         )
         if result["status"] == "completed":
             progress["error_code"] = "sync_state_failed"

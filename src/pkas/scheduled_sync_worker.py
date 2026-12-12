@@ -7,6 +7,7 @@ import sys
 import time
 import uuid
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -270,13 +271,20 @@ def main() -> None:
         knowledge_system = KnowledgeSystem.create()
         data_root = knowledge_system.settings.data_root
         failure_code = "worker_failed"
+        daily_boundary_ms = None
+        if args.record_daily_check:
+            from pkas.sync_schedule import latest_daily_boundary
+
+            started_local = datetime.fromtimestamp(started_at_ms / 1000).astimezone()
+            boundary = latest_daily_boundary(started_local, args.daily_at)
+            daily_boundary_ms = int(boundary.timestamp() * 1000)
         result = run_scheduled_sync(
             knowledge_system,
             weflow_export_status=args.weflow_export_status,
             weflow_import_runner=(
                 (lambda _: {"status": "disabled", "failed_sessions": 0})
                 if args.local_only
-                else run_daily_import
+                else partial(run_daily_import, daily_boundary_ms=daily_boundary_ms)
             ),
         )
         report = {
@@ -285,16 +293,15 @@ def main() -> None:
             "export_failure_code": args.weflow_export_code,
         }
         imported = result.get("weflow_import") or {}
-        if (args.record_daily_check and imported.get("provider") == "weport"
-                and imported.get("status") == "completed"):
-            from pkas.sync_schedule import latest_daily_boundary
-
-            started_local = datetime.fromtimestamp(started_at_ms / 1000).astimezone()
-            daily_boundary = latest_daily_boundary(started_local, args.daily_at)
-            if int(imported.get("last_export_time_ms") or 0) < daily_boundary.timestamp() * 1000:
-                if report["status"] != "failed":
-                    report["status"] = "warning"
-                report["weport_stale_for_today"] = True
+        if (
+            daily_boundary_ms is not None
+            and imported.get("provider") == "weport"
+            and imported.get("status") == "completed"
+            and int(imported.get("last_export_time_ms") or 0) < daily_boundary_ms
+        ):
+            if report["status"] != "failed":
+                report["status"] = "warning"
+            report["weport_stale_for_today"] = True
     except Exception as exc:
         # Scheduled tasks have no interactive terminal. Persist only the
         # exception class; never log source paths, messages, or chat content.

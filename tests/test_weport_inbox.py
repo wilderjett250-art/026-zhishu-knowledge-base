@@ -31,6 +31,11 @@ def _row(path: Path, at: int) -> dict:
     return {"format": "xlsx", "outputPath": str(path), "exportTime": at, "messageCount": 1}
 
 
+def _native_row(path: Path, at: int, hint: int = 0) -> dict:
+    # Weport 1.3.3 passes effectiveOptions.format and a session-wide count hint.
+    return _row(path, at) | {"format": "excel", "messageCount": hint}
+
+
 def _write(ledger: Path, payload: dict) -> None:
     ledger.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
@@ -74,7 +79,10 @@ def test_old_and_new_same_message_deduplicate_and_all_batches_are_imported(knowl
     _xlsx(duplicate, text="已入库的测试消息", clock=clock)
     _xlsx(first, text="第一批新增测试消息", clock="2026-09-27 10:01:00")
     _xlsx(second, text="第二批新增测试消息", clock="2026-09-27 10:02:00")
-    paths = [_row(second, START + 300), _row(first, START + 200), _row(duplicate, START + 100)]
+    paths = [
+        _native_row(second, START + 300, 90), _row(first, START + 200),
+        _native_row(duplicate, START + 100),
+    ]
     _write(ledger, {"synthetic-owner:filehelper": paths})
     receipt = run_daily_import(knowledge_system)
     assert receipt["status"] == "completed"
@@ -89,6 +97,61 @@ def test_old_and_new_same_message_deduplicate_and_all_batches_are_imported(knowl
     assert run_daily_import(knowledge_system)["imported_messages"] == 1
     assert len(json.loads(state.read_text())["completed_at_frontier"]) == 2
     assert knowledge_system.customers.list_customers()[0]["message_count"] == 4
+
+
+def test_mixed_days_wait_for_every_session_then_replay(knowledge_system, inbox):
+    root, ledger, state = inbox
+    _authorize(knowledge_system, inbox, "filehelper", "second")
+    before = state.read_bytes()
+    one, two, late = (root / name for name in ("one.xlsx", "two.xlsx", "late.xlsx"))
+    _xlsx(one, text="旧批", clock="2026-09-26 11:00:00")
+    _xlsx(two, text="新批", clock="2026-09-27 12:00:00", sid="second")
+    batch = {
+        "synthetic-owner:filehelper": [_native_row(one, START + 100)],
+        "synthetic-owner:second": [_native_row(two, START + 300)],
+    }
+    _write(ledger, batch)
+    result = run_daily_import(knowledge_system, daily_boundary_ms=START + 200)
+    assert result["error_code"] == "weport_waiting_for_export"
+    assert state.read_bytes() == before
+    assert knowledge_system.customers.list_customers() == []
+    # An older timestamp can arrive late. The other session must not advance past it.
+    _xlsx(late, text="补齐", clock="2026-09-27 11:00:00")
+    batch["synthetic-owner:filehelper"].append(_native_row(late, START + 200))
+    _write(ledger, batch)
+    result = run_daily_import(knowledge_system, daily_boundary_ms=START + 200)
+    assert result["status"] == "completed"
+    assert result["imported_messages"] == 3
+    assert run_daily_import(knowledge_system)["imported_messages"] == 0
+
+
+def test_native_zero_hint_without_rows_is_not_success(knowledge_system, inbox):
+    root, ledger, state = inbox
+    _authorize(knowledge_system, inbox)
+    before = state.read_bytes()
+    path = root / "empty.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["微信ID", "filehelper", None, "昵称", "测试会话"])
+    sheet.append(["序号", "时间", "发送者昵称", "发送者微信ID", "发送者身份", "消息类型", "内容"])
+    book.save(path)
+    book.close()
+    _write(ledger, {"synthetic-owner:filehelper": [_native_row(path, START + 100)]})
+    assert run_daily_import(knowledge_system)["status"] == "failed"
+    assert state.read_bytes() == before
+    assert knowledge_system.customers.list_customers() == []
+
+
+@pytest.mark.parametrize("hint", [-1, True, "1", None])
+def test_invalid_native_count_never_advances(knowledge_system, inbox, hint):
+    root, ledger, state = inbox
+    _authorize(knowledge_system, inbox)
+    before = state.read_bytes()
+    path = root / "bad.xlsx"
+    _xlsx(path, text="不应导入", clock="2026-09-27 11:00:00")
+    _write(ledger, {"synthetic-owner:filehelper": [_native_row(path, START + 100, hint)]})
+    assert run_daily_import(knowledge_system)["error_code"] == "weport_catalog_failed"
+    assert state.read_bytes() == before
 
 
 def test_partial_coverage_is_not_success(knowledge_system, inbox):
@@ -147,7 +210,7 @@ def test_windows_runner_skips_old_exporter_and_keeps_no_export_distinct(knowledg
     _authorize(knowledge_system, inbox)
     path = root / "fresh.xlsx"
     _xlsx(path, text="自动入库测试", clock="2026-09-27 10:01:00")
-    _write(ledger, {"synthetic-owner:filehelper": [_row(path, START + 100)]})
+    _write(ledger, {"synthetic-owner:filehelper": [_native_row(path, START + 100)]})
     command = [
         "powershell.exe", "-NoProfile", "-NonInteractive", "-File",
         str(PROJECT / "scripts/run_scheduled_sync.ps1"),
