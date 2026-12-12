@@ -1,0 +1,60 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+secrets/
+
+# Personal and generated knowledge data
+data/
+data/raw/
+data/normalized/
+data/knowledge/
+data/self/
+data/distill/
+data/index/
+data/runs/
+data/secrets/
+
+# Databases, indexes, caches, and logs
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.log
+.cache/
+tmp/
+
+# Local-only runtime state, recovery notes, and generated work packages
+reports/
+work-packages/
+.qdrant-initialized
+HANDOFF.md
+WORK_QUEUE.md
+PROJECT_MAP.md
+PKAS-Launcher.vbs
+PKAS-Stop.vbs
+tools/everything/
+
+# Python and Node build state
+__pycache__/
+*.py[cod]
+.venv/
+node_modules/
+dist/
+build/
+target/
+runtime/
+desktop/src-tauri/gen/
+*.tsbuildinfo
+web/vite.config.js
+web/vite.config.d.ts
+
+# Windows and editor state
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
