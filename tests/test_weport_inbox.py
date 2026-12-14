@@ -1,7 +1,9 @@
+import hashlib
 import json
 import os
 import shutil
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -60,6 +62,100 @@ def _authorize(knowledge_system, inbox, *sessions):
         weport_export_root=str(root), weport_account="synthetic-owner",
         weport_sessions=list(sessions or ("filehelper",)),
     )
+
+
+def _authorize_manifest(system, root, session="filehelper", account="synthetic-owner"):
+    return authorize_daily_import(
+        system, records_path=str(root / "export-manifest.json"), authorized_at_ms=START,
+        weport_export_root=str(root), weport_account=account, weport_sessions=[session],
+    )
+
+
+def _batch(root, *, receipt_ms=START + 100, sid="filehelper", override=None):
+    book = root / "one.xlsx"
+    stamp = START // 1000 - 20
+    clock = datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M:%S")
+    _xlsx(book, text="synthetic text", clock=clock, sid=sid)
+    unit = {
+        "sessionId": "filehelper", "artifact": book.name, "bytes": book.stat().st_size,
+        "sha256": hashlib.sha256(book.read_bytes()).hexdigest(),
+    }
+    _write(root / "export-manifest.json", {
+        "v": 1, "generator": "weport-export", "taskId": "test", "format": "excel",
+        "unitCount": 1, "units": [unit],
+    })
+    row = unit | {
+        "v": 1, "taskId": "test", "outputRoot": str(root), "outputPath": str(book),
+        "at": receipt_ms, "artifact": "excel#test#1", "messageCount": 1,
+        "chunkStart": stamp - 30, "chunkEnd": stamp + 1,
+    } | (override or {})
+    (root / ".weport-export-ledger.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    return book
+
+
+def test_native_manifest_uses_actual_rows_and_cursor(knowledge_system, inbox):
+    root, _, state = inbox
+    _authorize_manifest(knowledge_system, root)
+    before = state.read_bytes()
+    assert run_daily_import(knowledge_system)["error_code"] == "weport_waiting_for_export"
+    _batch(root, receipt_ms=START)
+    assert run_daily_import(knowledge_system)["error_code"] == "weport_waiting_for_export"
+    assert state.read_bytes() == before
+    _batch(root)
+    assert run_daily_import(knowledge_system)["imported_messages"] == 1
+    assert run_daily_import(knowledge_system)["error_code"] == "weport_waiting_for_export"
+    _batch(root, receipt_ms=START + 200)
+    result = run_daily_import(knowledge_system)
+    assert result["imported_messages"] == 0 and result["duplicate_messages"] == 1
+    search = knowledge_system.customers.search_messages
+    assert not search("synthetic", include_candidates=True)
+    assert len(search("synthetic", include_candidates=True, include_restricted=True)) == 1
+
+
+@pytest.mark.parametrize("fault", [
+    "owner", "changed", "session", "journal", "path", "hash", "count", "time",
+    "receipt", "missing", "multisession", "escape", "duplicate",
+])
+def test_invalid_directory_receipt_has_no_effect(knowledge_system, inbox, fault):
+    root, _, state = inbox
+    _authorize_manifest(
+        knowledge_system, root, account="other" if fault == "owner" else "synthetic-owner"
+    )
+    before = state.read_bytes()
+    override = {
+        "journal": {"taskId": "wrong"}, "path": {"outputPath": str(root.parent / "one.xlsx")},
+        "hash": {"sha256": "a" * 64}, "count": {"messageCount": 2},
+        "time": {"chunkEnd": START // 1000 - 22}, "receipt": {"at": CURRENT + 1},
+    }.get(fault)
+    book = _batch(root, sid="other" if fault == "session" else "filehelper", override=override)
+    journal = root / ".weport-export-ledger.jsonl"
+    manifest = root / "export-manifest.json"
+    if fault == "changed":
+        content = book.read_bytes()
+        book.write_bytes(content[:-1] + bytes([content[-1] ^ 1]))
+    if fault == "missing":
+        journal.unlink()
+    if fault == "duplicate":
+        journal.write_bytes(journal.read_bytes() * 2)
+    if fault in ("escape", "multisession"):
+        data = json.loads(manifest.read_bytes())
+        if fault == "escape":
+            data["units"][0]["artifact"] = "../one.xlsx"
+        else:
+            data["units"].append(data["units"][0] | {"sessionId": "other"})
+            data["unitCount"] = 2
+        _write(manifest, data)
+    assert run_daily_import(knowledge_system)["status"] == "failed"
+    assert state.read_bytes() == before
+    assert not knowledge_system.customers.list_customers()
+    assert not list(knowledge_system.settings.data_root.rglob("*.xlsx"))
+
+
+def test_native_manifest_cannot_grant_chat_access(knowledge_system, inbox):
+    root, _, state = inbox
+    with pytest.raises(ValueError):
+        _authorize_manifest(knowledge_system, root, session="other")
+    assert not state.exists()
 
 
 def test_old_and_new_same_message_deduplicate_and_all_batches_are_imported(knowledge_system, inbox):

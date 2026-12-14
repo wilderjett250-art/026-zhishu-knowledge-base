@@ -19,6 +19,16 @@ MAX_LEDGER_BYTES = 8 * 1024 * 1024
 MAX_BATCH_FILES = 1000
 IDENTIFIER = re.compile(r"[A-Za-z0-9_.@-]{1,128}")
 LEDGER_NAME = "weflow-export-records.json"
+MANIFEST_NAME = "export-manifest.json"
+JOURNAL_NAME = ".weport-export-ledger.jsonl"
+
+
+@dataclass(frozen=True)
+class NativeProof:
+    account: str
+    sha256: str
+    start: int
+    end: int
 
 
 @dataclass(frozen=True)
@@ -28,6 +38,7 @@ class CompletedExport:
     time_ms: int
     message_count: int
     size: int
+    proof: NativeProof | None = None
 
     @property
     def identity(self) -> str:
@@ -63,7 +74,14 @@ def validate_scope(state: dict[str, Any]) -> tuple[Path, Path, str, list[str]]:
     root = _local_absolute(state.get("export_root"))
     account = state.get("account_id")
     sessions = state.get("session_ids")
-    if ledger.name != LEDGER_NAME or root.parent == root or ledger.is_relative_to(root):
+    if root.parent == root:
+        raise ValueError("A dedicated Weport folder is required")
+    if ledger.name == MANIFEST_NAME:
+        # This format lacks an account ID. Only self-authored filehelper
+        # text can be independently bound to the explicitly allowed sender.
+        if ledger.parent != root or sessions != ["filehelper"]:
+            raise ValueError("A native manifest requires a dedicated filehelper folder")
+    elif ledger.name != LEDGER_NAME or ledger.is_relative_to(root):
         raise ValueError("Weport needs a separate, dedicated export folder")
     if not isinstance(account, str) or not IDENTIFIER.fullmatch(account):
         raise ValueError("An exact Weport account ID is required")
@@ -80,8 +98,85 @@ def validate_scope(state: dict[str, Any]) -> tuple[Path, Path, str, list[str]]:
 def check_initial_paths(state: dict[str, Any]) -> None:
     ledger, root, _, _ = validate_scope(state)
     _checked_path(root, directory=True)
+    if ledger.name == MANIFEST_NAME and not any(root.iterdir()):
+        # Register an empty, dedicated folder before the first genuine export.
+        return
     if _checked_path(ledger).st_size > MAX_LEDGER_BYTES:
         raise ValueError("Weport export ledger exceeds the configured limit")
+    if ledger.name == MANIFEST_NAME:
+        _checked_path(root / JOURNAL_NAME)
+
+
+def _read_receipt(path: Path) -> str:
+    if _checked_path(path).st_size > MAX_LEDGER_BYTES:
+        raise ValueError("Oversize Weport receipt")
+    with path.open("rb") as stream:
+        data = stream.read(MAX_LEDGER_BYTES + 1)
+    if len(data) > MAX_LEDGER_BYTES:
+        raise ValueError("Oversize Weport receipt")
+    return data.decode("utf-8-sig")
+
+
+def _native_batch(
+    manifest: dict[str, Any], root: Path, account: str, max_file_bytes: int, now_ms: int,
+) -> CompletedExport:
+    """Match the final inventory with its own journal row, never a directory glob."""
+    units = manifest.get("units")
+    task = manifest.get("taskId")
+    if (
+        manifest.get("generator") != "weport-export" or manifest.get("format") != "excel"
+        or type(manifest.get("v")) is not int or manifest["v"] != 1
+        or not isinstance(task, str) or not task
+        or not isinstance(units, list) or len(units) != 1 or manifest.get("unitCount") != 1
+    ):
+        raise ValueError("Expected one completed Weport Excel unit")
+    unit = units[0]
+    if not isinstance(unit, dict) or unit.get("sessionId") != "filehelper":
+        raise ValueError("Unexpected Weport session")
+    artifact = unit.get("artifact")
+    if (
+        not isinstance(artifact, str) or Path(artifact).name != artifact
+        or any(c in artifact for c in ":/\\") or Path(artifact).suffix.lower() != ".xlsx"
+    ):
+        raise ValueError("Invalid Weport artifact name")
+    path = root / artifact
+    digest, size = unit.get("sha256"), unit.get("bytes")
+    if (
+        not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+        or type(size) is not int or not 0 < size <= max_file_bytes
+    ):
+        raise ValueError("Invalid Weport artifact digest or size")
+    matches = []
+    for line in _read_receipt(root / JOURNAL_NAME).splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if not isinstance(row, dict):
+            raise ValueError("Invalid Weport journal")
+        if row.get("taskId") == task:
+            matches.append(row)
+    if len(matches) != 1:
+        raise ValueError("Missing or ambiguous Weport completion")
+    row = matches[0]
+    if (
+        row.get("v") != 1 or row.get("sessionId") != "filehelper"
+        or _local_absolute(row.get("outputRoot")) != root
+        or _local_absolute(row.get("outputPath")) != path
+        or row.get("sha256") != digest or row.get("bytes") != size
+        or not str(row.get("artifact", "")).startswith("excel#")
+    ):
+        raise ValueError("Weport manifest and journal disagree")
+    ts, count = row.get("at"), row.get("messageCount")
+    start, end = row.get("chunkStart"), row.get("chunkEnd")
+    if (
+        type(ts) is not int or not 0 < ts <= now_ms or type(count) is not int or count <= 0
+        or type(start) is not int or type(end) is not int or not 0 < start <= end
+        or end - start > 86400 or end > ts // 1000
+    ):
+        raise ValueError("Expected a completed bounded text export")
+    return CompletedExport(
+        "filehelper", path, ts, count, size, NativeProof(account, digest, start, end)
+    )
 
 
 def _completed_exports(
@@ -89,13 +184,9 @@ def _completed_exports(
 ) -> tuple[list[CompletedExport], list[str]]:
     ledger, root, account, sessions = validate_scope(state)
     _checked_path(root, directory=True)
-    if _checked_path(ledger).st_size > MAX_LEDGER_BYTES:
-        raise ValueError("Weport export ledger exceeds the configured limit")
-    with ledger.open("rb") as file:
-        contents = file.read(MAX_LEDGER_BYTES + 1)
-    if len(contents) > MAX_LEDGER_BYTES:
-        raise ValueError("Weport export ledger exceeds the configured limit")
-    payload = json.loads(contents.decode("utf-8-sig"))
+    if ledger.name == MANIFEST_NAME and not any(root.iterdir()):
+        return [], sessions
+    payload = json.loads(_read_receipt(ledger))
     if not isinstance(payload, dict):
         raise ValueError("Invalid Weport export ledger")
 
@@ -111,6 +202,16 @@ def _completed_exports(
     ):
         raise ValueError("Invalid Weport import watermark")
     already_done = set(completed)
+    if ledger.name == MANIFEST_NAME:
+        batch = _native_batch(payload, root, account, max_file_bytes, now_ms)
+        if (
+            batch.time_ms <= authorized or batch.time_ms < frontier
+            or (batch.time_ms == frontier and batch.identity in already_done)
+        ):
+            return [], sessions
+        if _checked_path(batch.path).st_size != batch.size:
+            raise ValueError("Weport artifact size changed")
+        return [batch], sessions
     found: dict[str, CompletedExport] = {}
     paths: set[Path] = set()
     for session in sessions:
@@ -155,6 +256,34 @@ def _completed_exports(
     return pending, sessions
 
 
+def _check_native_text(knowledge_system: KnowledgeSystem, item: CompletedExport) -> None:
+    from pkas.weflow import _file_hash
+
+    proof = item.proof
+    if proof is None:
+        return
+    info = _checked_path(item.path)
+    if info.st_nlink != 1 or info.st_size != item.size or _file_hash(item.path) != proof.sha256:
+        raise ValueError("The completed workbook changed")
+    reader = knowledge_system.weflow
+    layout = reader._inspect_xlsx_layout(item.path)
+    if layout["metadata_session_id"] != "filehelper" or layout["sheet_count"] != 1:
+        raise ValueError("Unexpected workbook scope")
+    count = 0
+    for messages, _ in reader._iter_xlsx_pages(item.path, layout):
+        for message in messages:
+            if (
+                not message["isSend"] or message["sender"] != proof.account
+                or message["type"] not in ("文本", "文本消息", "text", "Text")
+                or not message["content"]
+                or not proof.start <= message["timestamp"] <= proof.end
+            ):
+                raise ValueError("Workbook is not restricted to authorized self-sent text")
+            count += 1
+    if count != item.message_count:
+        raise ValueError("Weport journal row count mismatch")
+
+
 def run_weport_inbox(
     knowledge_system: KnowledgeSystem,
     state: dict[str, Any],
@@ -194,15 +323,22 @@ def run_weport_inbox(
         catalog = Path(work) / LEDGER_NAME
         for item in pending:
             _checked_path(item.path)
-            layout = knowledge_system.weflow._inspect_xlsx_layout(item.path)
-            if layout["metadata_session_id"] != item.session_id:
-                raise ValueError("Weport XLSX session identity did not match its export record")
+            if item.proof is not None:
+                progress["error_code"] = "weport_manifest_failed"
+                _check_native_text(knowledge_system, item)
+            else:
+                layout = knowledge_system.weflow._inspect_xlsx_layout(item.path)
+                if layout["metadata_session_id"] != item.session_id:
+                    raise ValueError("Weport XLSX session identity did not match its export record")
             catalog.write_text(json.dumps({item.session_id: [{
                 "format": "xlsx", "exportTime": item.time_ms,
                 "messageCount": item.message_count, "outputPath": str(item.path),
             }]}), encoding="utf-8")
             selection = {"records_path": str(catalog), "session_ids": [item.session_id]}
             inspection = knowledge_system.weflow.inspect_export_selection(**selection)
+            if item.proof and inspection["items"][0]["content_hash"] != item.proof.sha256:
+                raise ValueError("Weport workbook changed after verification")
+            progress["error_code"] = "weport_import_failed"
             result = knowledge_system.weflow.import_export_selection(
                 **selection, inspection_token=inspection["inspection_token"], privacy="restricted",
                 exporter="weport",

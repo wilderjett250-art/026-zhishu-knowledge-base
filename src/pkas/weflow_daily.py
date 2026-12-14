@@ -84,7 +84,7 @@ def authorize_daily_import(
         "authorization_scope": "new WeFlow XLSX exports created after authorization",
     }
     if use_weport:
-        from pkas.weport_inbox import check_initial_paths
+        from pkas.weport_inbox import MANIFEST_NAME, check_initial_paths
 
         state.update(
             provider="weport", export_root=weport_export_root,
@@ -92,6 +92,8 @@ def authorize_daily_import(
             authorization_scope="new Weport XLSX exports for selected sessions",
         )
         check_initial_paths(state)
+        if resolved.name == MANIFEST_NAME:
+            state["authorization_scope"] = "new bounded self-sent filehelper text manifests"
     state_path = _save_state(knowledge_system, state)
     return {
         "status": "authorized",

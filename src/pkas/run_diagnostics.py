@@ -95,7 +95,11 @@ ACTION = {
         "请逐个核对授权会话的导出时间和专用目录。旧批次可补导，但不算今天同步成功。"
     ),
     "weport_catalog_failed": (
-        "Weport 导出记录、文件路径或批次不符合约定；保留原始导出，检查后重试。"
+        "检查 Weport 完结记录、输出目录和会话范围。目录清单模式还需要同批次的导出流水。"
+    ),
+    "weport_manifest_failed": (
+        "工作簿与导出清单或授权范围不符。请核对文件哈希、发送者 ID、时间和条数，"
+        "仅导出文件传输助手内本人发送的纯文字，保留完整列。"
     ),
     "weport_import_failed": (
         "Weport XLSX 未通过会话、格式或入库检查。请使用完整列，保留发送者微信ID，"
@@ -153,6 +157,7 @@ STAGE = {
     ),
     "weflow_catalog_failed": "发现新增导出",
     "weport_catalog_failed": "发现新增导出",
+    "weport_manifest_failed": "导出文件检查",
     "weflow_inspection_failed": "导出文件检查",
     **dict.fromkeys(
         (
