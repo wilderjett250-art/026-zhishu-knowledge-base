@@ -223,3 +223,102 @@ def test_pilot_disposes_isolated_database(monkeypatch, knowledge_system, tmp_pat
     assert state.read_bytes() == before
     with knowledge_system.weflow.customers.database.connect() as db:
         assert db.execute("SELECT COUNT(*) FROM customer_messages").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("pattern", "failure"),
+    [
+        ("same", None),
+        ("empty", "no_self_text_today"),
+        ("changed", "read_changed_retry"),
+        ("lost", "read_changed_retry"),
+        ("revoked", "grant_rejected_or_expired"),
+        ("midnight", "day_changed"),
+    ],
+)
+def test_live_reads_without_workbook(pattern, failure, tmp_path, monkeypatch, knowledge_system):
+    from test_weport_inbox import _authorize_manifest
+
+    root = tmp_path / "empty"
+    root.mkdir()
+    _authorize_manifest(knowledge_system, root)
+    state = knowledge_system.settings.data_root / "config/weflow-daily-import.json"
+    before = state.read_bytes()
+    scratch = tmp_path / "live"
+    scratch.mkdir()
+    calls = []
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    monkeypatch.setattr(pilot, "check_listener", lambda exe: None)
+    monkeypatch.setattr(pilot.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(pilot.sys.stderr, "isatty", lambda: True)
+    monkeypatch.setattr(pilot.getpass, "getpass", lambda prompt: "synthetic")
+
+    async def fetch(day, label, grant):
+        assert day == DAY and label == LABEL
+        calls.append(day)
+        if pattern == "empty" or (len(calls) == 2 and pattern == "lost"):
+            return []
+        if pattern == "midnight":
+            monkeypatch.setattr(time, "time", lambda: DAY.end + 1)
+        if len(calls) == 2 and pattern == "revoked":
+            raise pilot.Stop("grant_rejected_or_expired")
+        rows = [ROW]
+        if len(calls) == 2 and pattern == "changed":
+            rows.append(ROW | {"parsedContent": "more"})
+        return await pilot.read_scoped(Session(page(*rows)), day, label)
+
+    monkeypatch.setattr(pilot, "fetch", fetch)
+    if failure:
+        with pytest.raises(pilot.Stop, match=failure):
+            pilot.pilot(state, scratch, tmp_path, preflight=False, live=True)
+    else:
+        result = pilot.pilot(state, scratch, tmp_path, preflight=False, live=True)
+        assert result == {
+            "status": "live_replay_verified",
+            "reads": 2,
+            "text": 1,
+            "overlap": 0,
+            "new": 1,
+            "replay_new": 0,
+            "restricted": 1,
+        }
+    assert len(calls) == (1 if pattern in ("empty", "midnight") else 2)
+    assert before == state.read_bytes()
+    assert not list(scratch.iterdir()) and not list(root.iterdir())
+
+
+def test_receipt_contains_only_counts_and_status(tmp_path):
+    pilot.record_check(
+        tmp_path,
+        {
+            "status": "live_replay_verified",
+            "text": 1,
+            "replay_new": 0,
+            "sender": "ignore",
+            "content": "ignore",
+            "grant": "ignore",
+        },
+    )
+    receipt = json.loads(next(tmp_path.glob("live-check-*.json")).read_text())
+    assert set(receipt) == {"status", "text", "replay_new", "checked_at"}
+    assert "ignore" not in str(receipt)
+
+
+def test_live_disabled_state_never_prompts(tmp_path, monkeypatch):
+    monkeypatch.setattr(pilot, "check_listener", lambda exe: None)
+    state = tmp_path / "state.json"
+    state.write_text(
+        json.dumps(
+            {
+                "provider": "weport",
+                "enabled": False,
+                "privacy": "restricted",
+                "account_id": DAY.account,
+                "session_ids": ["filehelper"],
+                "records_path": str(tmp_path / "export-manifest.json"),
+                "export_root": str(tmp_path),
+            }
+        )
+    )
+    with pytest.raises(pilot.Stop, match="reference_not_authorized"):
+        pilot.pilot(state, tmp_path, tmp_path, preflight=False, live=True)

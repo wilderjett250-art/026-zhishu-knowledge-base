@@ -1,4 +1,4 @@
-"""Compare a scoped Weport MCP read with a verified XLSX in a disposable PKAS database."""
+"""Verify authorized Weport reads against XLSX or a second read in disposable SQLite."""
 
 from __future__ import annotations
 
@@ -190,7 +190,7 @@ async def fetch(day: Day, label: str, grant: str) -> list[dict]:
         return await read_scoped(session, day, label)
 
 
-def load_reference(reader, state_file: Path):
+def _registered_scope(state_file: Path):
     state = json.loads(_read_receipt(state_file))
     ledger, root, account, sessions = validate_scope(state)
     require(
@@ -201,6 +201,11 @@ def load_reference(reader, state_file: Path):
         and sessions == [CHAT],
         "reference_not_authorized",
     )
+    return state, ledger, root, account
+
+
+def load_reference(reader, state_file: Path):
+    state, ledger, root, account = _registered_scope(state_file)
     now = int(time.time())
     item = _native_batch(
         json.loads(_read_receipt(ledger)),
@@ -246,6 +251,14 @@ def compare(reader, item, reference: list[dict], messages: list[dict]) -> dict:
         },
     )
     require(initial["imported"] == len(expected), "reference_import_mismatch")
+    counts = _verify_replay(reader, messages, messages, overlap=len(expected))
+    return {"status": "isolated_match", "xlsx": len(expected), **counts}
+
+
+def _verify_replay(reader, messages: list[dict], replay: list[dict], *, overlap: int) -> dict:
+    require(bool(messages), "no_self_text_today")
+    require(messages == replay, "read_changed_retry")
+    customers = reader.customers
     client_id = customers.upsert_connector(
         connector_type="weport-mcp-pilot",
         name="Weport MCP pilot",
@@ -272,9 +285,9 @@ def compare(reader, item, reference: list[dict], messages: list[dict]) -> dict:
         privacy="restricted",
     )
     first = customers.ingest_chatlab_page(**args)
-    again = customers.ingest_chatlab_page(**args)
+    again = customers.ingest_chatlab_page(**{**args, "payload": {**payload, "messages": replay}})
     require(
-        first["duplicates"] == len(expected)
+        first["duplicates"] == overlap
         and first["imported"] + first["duplicates"] == len(messages)
         and again["imported"] == 0
         and again["duplicates"] == len(messages),
@@ -285,10 +298,13 @@ def compare(reader, item, reference: list[dict], messages: list[dict]) -> dict:
             "SELECT COUNT(*), SUM(privacy='restricted') FROM customer_messages"
         ).fetchone()
         require(total == restricted == len(messages), "storage_mismatch")
+        indexed = db.execute(
+            "SELECT COUNT(DISTINCT f.message_id) FROM customer_messages_fts f "
+            "JOIN customer_messages m ON m.id=f.message_id WHERE m.content=f.content"
+        ).fetchone()[0]
+        require(indexed == total, "index_mismatch")
         require(db.execute("PRAGMA quick_check").fetchone()[0] == "ok", "db_error")
     return {
-        "status": "isolated_match",
-        "xlsx": len(expected),
         "text": len(messages),
         "overlap": first["duplicates"],
         "new": first["imported"],
@@ -297,7 +313,7 @@ def compare(reader, item, reference: list[dict], messages: list[dict]) -> dict:
     }
 
 
-def pilot(state: Path, scratch: Path, exe: Path, *, preflight: bool) -> dict:
+def pilot(state: Path, scratch: Path, exe: Path, *, preflight: bool, live: bool = False) -> dict:
     _checked_path(scratch, directory=True)
     check_listener(exe)
     with TemporaryDirectory(prefix="weport-pilot-", dir=scratch) as folder:
@@ -305,18 +321,34 @@ def pilot(state: Path, scratch: Path, exe: Path, *, preflight: bool) -> dict:
         customers = CustomerRepository(Database(settings))
         ingestion = IngestionService(settings, Repository(customers.database, initialize=False))
         reader = WeFlowService(settings=settings, customers=customers, ingestion=ingestion)
-        item, reference, label = load_reference(reader, state)
         now = int(time.time())
-        day = Day.today(item.proof.account, now)
-        require(day.start <= item.proof.start <= item.proof.end <= now, "need_today_reference")
+        if live:
+            # Bind to the previously selected account, never read its historical workbook.
+            # Only today's separate grant authorizes the live read.
+            _, _, _, account = _registered_scope(state)
+            day = Day.today(account, now)
+            label = "文本消息"
+        else:
+            item, reference, label = load_reference(reader, state)
+            day = Day.today(item.proof.account, now)
+            require(day.start <= item.proof.start <= item.proof.end <= now, "need_today_reference")
         if preflight:
             with httpx2.Client(trust_env=False, follow_redirects=False, timeout=4) as http:
                 require(http.get(ENDPOINT).status_code == 401, "unexpected_auth_policy")
+            if live:
+                return {"status": "authorization_required", "mode": "live", "xlsx_read": False}
             return {"status": "authorization_required", "reference_rows": len(reference)}
         require(sys.stdin.isatty() and sys.stderr.isatty(), "interactive_terminal_required")
         grant = getpass.getpass("Weport 受限客户端令牌（仅本次使用，输入不显示）：").strip()
         check_listener(exe)
         messages = asyncio.run(fetch(day, label, grant))
+        if live:
+            require(bool(messages), "no_self_text_today")
+            check_listener(exe)
+            require(Day.today(account, int(time.time())) == day, "day_changed")
+            second = asyncio.run(fetch(day, label, grant))
+            counts = _verify_replay(reader, messages, second, overlap=0)
+            return {"status": "live_replay_verified", "reads": 2, **counts}
         return compare(reader, item, reference, messages)
 
 
@@ -330,6 +362,20 @@ def stop_code(error: BaseException) -> str:
     return "check_listener_grant_and_reference"
 
 
+def record_check(scratch: Path, result: dict) -> None:
+    """Keep only the result of this manual check, never headers, text or identifiers."""
+    _checked_path(scratch, directory=True)
+    summary = {
+        k: result[k]
+        for k in ("status", "reason", "text", "new", "replay_new", "reads", "restricted")
+        if k in result
+    }
+    ts = time.time_ns()
+    summary["checked_at"] = datetime.fromtimestamp(ts / 1e9, ZONE).isoformat(timespec="seconds")
+    with (scratch / f"live-check-{ts}.json").open("x", encoding="utf-8") as stream:
+        json.dump(summary, stream)
+
+
 def main() -> int:
     logging.disable(logging.CRITICAL)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -337,13 +383,24 @@ def main() -> int:
     parser.add_argument("--scratch", required=True, type=_local_absolute)
     parser.add_argument("--exe", required=True, type=_local_absolute)
     parser.add_argument("--preflight", action="store_true")
+    parser.add_argument("--live", action="store_true", help="compare two scoped reads, no XLSX")
+    parser.add_argument("--receipt", action="store_true", help="save counts to scratch (live only)")
     args = parser.parse_args()
+    receipt = vars(args).pop("receipt")
+    if receipt and not args.live:
+        parser.error("--receipt requires --live")
     try:
-        print(json.dumps(pilot(**vars(args))))
+        result = pilot(**vars(args))
     except (Exception, KeyboardInterrupt) as error:
-        print(json.dumps({"status": "stopped", "reason": stop_code(error)}))
-        return 1
-    return 0
+        result = {"status": "stopped", "reason": stop_code(error)}
+    print(json.dumps(result))
+    if receipt and not args.preflight:
+        try:
+            record_check(args.scratch, result)
+        except (OSError, ValueError):
+            print("receipt_not_saved")
+            return 1
+    return int(result["status"] == "stopped")
 
 
 if __name__ == "__main__":
