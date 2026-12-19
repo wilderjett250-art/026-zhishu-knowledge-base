@@ -163,6 +163,13 @@ def _run_daily_import(
         }
 
     if state.get("provider") == "weport":
+        if "transport" in state:
+            from pkas.weport_local import sync_text
+
+            return sync_text(
+                knowledge_system, state, progress, now_ms=_now_ms(),
+                min_free_bytes=MIN_FREE_BYTES_FOR_IMPORT, save=_save_state,
+            )
         from pkas.weport_inbox import run_weport_inbox
 
         result = run_weport_inbox(

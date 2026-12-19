@@ -94,6 +94,11 @@ ACTION = {
         "未收到授权范围内完整的新 Weport XLSX 导出；这不代表没有新消息。"
         "请逐个核对授权会话的导出时间和专用目录。旧批次可补导，但不算今天同步成功。"
     ),
+    "weport_local_scope": "核对原账号、已登记会话和增量起点，禁止跨账号同步。",
+    "weport_local_unavailable": "检查 Weport 原配置、版本和回环接口。升级后需重新核对程序。",
+    "weport_local_account": "检查文件传输助手与已授权账号是否相符、接口是否可用。",
+    "weport_local_page": "消息读取不完整或分页时发生变化，保持连接并稍后重试。",
+    "weport_local_storage": "检查知识库和本机原文目录的剩余空间及权限，重试会去重。",
     "weport_catalog_failed": (
         "检查 Weport 完结记录、输出目录和会话范围。目录清单模式还需要同批次的导出流水。"
     ),
@@ -157,6 +162,11 @@ STAGE = {
     ),
     "weflow_catalog_failed": "发现新增导出",
     "weport_catalog_failed": "发现新增导出",
+    "weport_local_scope": "消息同步授权",
+    "weport_local_unavailable": "连接本地 Weport",
+    "weport_local_account": "确认微信账号",
+    "weport_local_page": "读取消息",
+    "weport_local_storage": "消息入库",
     "weport_manifest_failed": "导出文件检查",
     "weflow_inspection_failed": "导出文件检查",
     **dict.fromkeys(
