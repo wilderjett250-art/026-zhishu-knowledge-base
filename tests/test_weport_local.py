@@ -121,12 +121,98 @@ def test_cannot_advance_on_error(knowledge_system, live, monkeypatch, case):
         assert not calls
 
 
+def test_full_head_does_not_lose_older_text():
+    items = [msg(NOW, localType=49), msg(NOW - 1)]
+
+    def request(req):
+        offset = int(req.url.params["offset"])
+        size = int(req.url.params["limit"])
+        return httpx.Response(
+            200, json={"success": True, "messages": items[offset : offset + size], "hasMore": False}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(request)) as http:
+        data = wp._read_window(http, SID, WHO, NOW - 5, NOW)
+        assert [m["content"] for m in data] == ["alpha"]
+
+
 def test_local_pages(knowledge_system, live, monkeypatch):
     monkeypatch.setattr(wp, "PAGE", 2)
     _, rows, calls = live
     rows.insert(2, msg(NOW - 12, "older"))
     assert run_daily_import(knowledge_system)["imported_messages"] == 2
     assert any(c.url.params["offset"] == "1" for c in calls)
+
+
+def test_image_records_are_opt_in_and_idempotent(knowledge_system, live):
+    path, rows, _ = live
+    state = json.loads(path.read_text())
+    state["image_records"] = True
+    path.write_text(json.dumps(state))
+    rows[1].update(serverIdRaw="76543", imageMd5="ab" * 16)
+    rows.insert(1, {**rows[1], "serverIdRaw": "76542", "imageMd5": "ba" * 16})
+    rows.insert(2, msg(NOW - 11, "never", localType=49))
+    assert run_daily_import(knowledge_system)["imported_messages"] == 3
+    rows.reverse()
+    rows.sort(key=lambda m: m["createTime"], reverse=True)
+    assert run_daily_import(knowledge_system)["imported_messages"] == 0
+    with knowledge_system.database.connect() as db:
+        pics = db.execute(
+            "SELECT platform_message_id,media_json FROM customer_messages WHERE message_type=?",
+            ("图片消息",),
+        ).fetchall()
+        assert {r[0] for r in pics} == {"76542", "76543"}
+        assert all(json.loads(r[1]) == {"mediaType": "image"} for r in pics)
+    for p in (knowledge_system.settings.data_root / "raw").rglob("*.json"):
+        assert "never" not in p.read_text(encoding="utf8")
+
+
+def test_legacy_header_and_page_clock_skew(knowledge_system, live, monkeypatch):
+    import hashlib
+    from collections import Counter
+
+    monkeypatch.setattr(wp, "PAGE", 1)
+    _, rows, _ = live
+    rows[:] = [msg(NOW - 10), msg(NOW - 4, "new")]
+    batch = wp._read_window(
+        httpx.Client(trust_env=False, follow_redirects=False), SID, WHO, NOW - 10, NOW
+    )
+    assert len(batch) == 2
+    legacy = wp._text(msg(NOW - 10, WHO + ":\nalpha"), SID, WHO)
+    legacy["localId"] = "xlsx-row:3"
+    wp._store(knowledge_system, SID, WHO, [legacy], Counter())
+    stats = Counter()
+    wp._store(knowledge_system, SID, WHO, batch, stats)
+    assert stats["imported_messages"] == stats["duplicate_messages"] == 1
+    with knowledge_system.database.connect() as db:
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM customer_messages WHERE source_hash=?",
+                (hashlib.sha256(legacy["dedupKey"].encode()).hexdigest(),),
+            ).fetchone()[0]
+            == 1
+        )
+
+
+def test_scope_for_replies_and_legacy_header(knowledge_system, live):
+    from collections import Counter
+
+    path, rows, _ = live
+    row = msg(NOW - 1, "answer", localType=244813135921, quoteContent="not the reply")
+    assert wp._message(row, SID, WHO, False) is None
+    reply = wp._message(row, SID, WHO, False, replies=True)
+    assert reply["content"] == "answer" and "quoteContent" not in reply
+    legacy = wp._message(
+        {**row, "parsedContent": "answer[引用 someone]"}, SID, WHO, False, replies=True
+    )
+    legacy["localId"] = "xlsx-row:4"
+    wp._store(knowledge_system, SID, WHO, [legacy], Counter())
+    rows[:] = [row]
+    state = json.loads(path.read_text())
+    state["text_replies"] = True
+    path.write_text(json.dumps(state))
+    result = run_daily_import(knowledge_system)
+    assert result["duplicate_messages"] == 1 and result["imported_messages"] == 0
 
 
 def test_local_excel_overlap(knowledge_system, live):

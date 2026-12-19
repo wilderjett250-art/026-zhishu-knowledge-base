@@ -1354,6 +1354,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             data = unified_search(system_from(request), payload)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        if payload.claims:
+            answer = data["grounding"]["verification"]["answer"]
+            return warning(answer, data) if data["warnings"] else success(answer, data)
         if data["warnings"]:
             return warning("检索完成，存在降级或范围提示", data)
         return success("统一混合检索完成", data)

@@ -1,10 +1,11 @@
-"""Explicit opt-in, restricted text from a user-connected local Weport service."""
+"""Opt-in restricted text and image records from a connected local Weport service."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -72,9 +73,11 @@ def _page(http, sid, offset, limit):
     _require(isinstance(rows, list) and len(rows) <= limit)
     _require(type(data.get("hasMore")) is bool)
     if not data["hasMore"]:
-        return rows, None
+        # Weport can return hasMore=false for a full one-row head even
+        # when offset=1 still yields older records. Probe the boundary.
+        return rows, offset + limit if len(rows) == limit else None
     nxt = data.get("nextOffset")
-    _require(type(nxt) is int and nxt > offset)
+    _require(type(nxt) is int and rows and nxt == offset + len(rows))
     return rows, nxt
 
 
@@ -109,7 +112,43 @@ def _text(row, sid, account):
     return {**identity, "dedupKey": key, "isSend": bool(outgoing)}
 
 
-def _read_window(http, sid, account, lower, upper):
+def _message(row, sid, account, images, replies=False):
+    kind = row.get("localType")
+    if replies and kind == (57 << 32 | 49):
+        # Accept only the rendered reply text, not the embedded quoted message or XML.
+        reply = row.get("parsedContent")
+        _require(isinstance(reply, str) and bool(reply.strip()))
+        _require(not reply.lstrip().startswith(("<msg", "<?xml", "<appmsg")))
+        msg = _text({**row, "localType": 1}, sid, account)
+        msg["type"] = "引用消息"
+        key = json.loads(msg["dedupKey"])
+        key["type"] = msg["type"]
+        msg["dedupKey"] = json.dumps(key, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    elif kind == 3 and images:
+        # Build a deliberately small record. The upstream row also contains remote
+        # references and fields which must never be serialized or logged.
+        msg = _text({**row, "localType": 1, "parsedContent": "[图片]"}, sid, account)
+        msg["type"] = "图片消息"
+        msg["mediaType"] = "image"
+        digest = str(row.get("imageMd5") or "").lower()
+        if re.fullmatch("[a-f0-9]{32}", digest):
+            msg["imageMd5"] = digest
+        key = json.loads(msg["dedupKey"])
+        key["type"] = msg["type"]
+        msg["dedupKey"] = json.dumps(key, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    else:
+        msg = _text(row, sid, account)
+    if msg:
+        remote = str(row.get("serverIdRaw") or row.get("serverId") or "")
+        if re.fullmatch(r"[1-9][0-9]{0,21}", remote):
+            msg["platformMessageId"] = remote
+        name = row.get("senderDisplayName")
+        if isinstance(name, str) and name.strip():
+            msg["accountName"] = name.strip()[:160]
+    return msg
+
+
+def _read_window(http, sid, account, lower, upper, *, images=False, replies=False):
     """Newest pages first; verify the head again if offsets could have shifted."""
     offset = 0
     messages = {}
@@ -128,13 +167,20 @@ def _read_window(http, sid, account, lower, upper):
             _require(type(stamp) is int and stamp > 0 and row.get("sessionId", sid) == sid)
             stamps.append(stamp)
             if lower <= stamp <= upper:
-                msg = _text(row, sid, account)
+                msg = _message(row, sid, account, images, replies)
                 if msg:
-                    messages[msg["dedupKey"]] = msg
+                    # XLSX had no server IDs. Keep its key for one occurrence, then
+                    # use stable IDs for distinct messages sent in the same second.
+                    ident = msg.get("platformMessageId") or str(row.get("messageKey") or "")
+                    if not msg.get("platformMessageId") and ident:
+                        ident = hashlib.sha256(ident.encode()).hexdigest()
+                    messages[(msg["dedupKey"], ident)] = msg
         if stamps:
-            _require(prior is None or max(stamps) <= prior)
-            prior = min(stamps)
-        if nxt is None or (prior is not None and prior < lower):
+            # Weport paginates by its own sort key: actual timestamps can overlap.
+            # Keep a bounded guard band and still filter every row to exact bounds.
+            _require(prior is None or max(stamps) <= prior + OVERLAP_SECONDS)
+            prior = min(stamps) if prior is None else min(prior, min(stamps))
+        if nxt is None or (prior is not None and prior + OVERLAP_SECONDS < lower):
             if offset:
                 latest, _ = _page(http, sid, 0, first_limit)
 
@@ -144,12 +190,19 @@ def _read_window(http, sid, account, lower, upper):
                     ]
 
                 _require(keys(latest) == keys(head))
-            return sorted(messages.values(), key=lambda x: x["timestamp"])
+            ordered = []
+            last = None
+            for (base, token), msg in sorted(messages.items()):
+                if base == last:
+                    msg["dedupKey"] = base + "#" + token
+                ordered.append(msg)
+                last = base
+            return sorted(ordered, key=lambda x: x["timestamp"])
         offset = nxt
     raise ValueError("Unfinished Weport session")
 
 
-def _store(system, sid, account, batch, progress):
+def _store(system, sid, account, batch, progress, *, discovered_name=None):
     repo = system.weflow.customers
     with repo.database.connect() as db:
         info = db.execute(
@@ -157,18 +210,59 @@ def _store(system, sid, account, batch, progress):
             "WHERE platform='wechat' AND platform_id=?",
             (sid,),
         ).fetchone()
-        _require(info is not None or sid == "filehelper")
-        seen = set()
+        _require(info is not None or sid == "filehelper" or bool(discovered_name))
+        seen = {}
+        remote_ids = set()
+        old_replies = set()
         if info:
-            seen = {
-                r[0]
-                for r in db.execute(
-                    "SELECT source_hash FROM customer_messages "
-                    "WHERE conversation_id=? AND sent_at BETWEEN ? AND ?",
-                    (info["id"], batch[0]["timestamp"], batch[-1]["timestamp"]),
-                )
-            }
-    fresh = [m for m in batch if hashlib.sha256(m["dedupKey"].encode()).hexdigest() not in seen]
+            for r in db.execute(
+                "SELECT source_hash,platform_message_id,local_id,sent_at,sender_platform_id,"
+                "CASE WHEN message_type='引用消息' THEN content END FROM customer_messages "
+                "WHERE conversation_id=? AND sent_at BETWEEN ? AND ?",
+                (info["id"], batch[0]["timestamp"], batch[-1]["timestamp"]),
+            ):
+                seen[r[0]] = (r[1], str(r[2] or "").startswith("xlsx-row:"))
+                if r[1]:
+                    remote_ids.add(r[1])
+                elif seen[r[0]][1] and r[5]:
+                    old_replies.add((r[3], r[4], r[5]))
+    fresh = []
+    for msg in batch:
+        remote = msg.get("platformMessageId")
+        if remote and remote in remote_ids:
+            continue
+        key = msg["dedupKey"]
+        if (
+            msg["type"] == "引用消息"
+            and key.endswith("}")
+            and any(
+                stamp == msg["timestamp"]
+                and sender == msg["sender"]
+                and content.startswith(msg["content"] + "[引用 ")
+                for stamp, sender, content in old_replies
+            )
+        ):
+            continue
+        digest = hashlib.sha256(key.encode()).hexdigest()
+        if digest in seen and remote and seen[digest][0] and remote != seen[digest][0]:
+            # A second message can arrive after the previous window closed.
+            key += "#" + remote
+            msg = {**msg, "dedupKey": key}
+            digest = hashlib.sha256(key.encode()).hexdigest()
+        if digest not in seen and msg["type"] == "文本消息" and key.endswith("}"):
+            # Some older XLSX rows include a literal sender header on its own line.
+            legacy = json.loads(key)
+            legacy["content"] = msg["sender"] + ":\n" + msg["content"]
+            candidate = json.dumps(
+                legacy, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            )
+            if seen.get(hashlib.sha256(candidate.encode()).hexdigest(), (None, False))[1]:
+                continue
+        if digest not in seen:
+            fresh.append(msg)
+            seen[digest] = (remote, False)
+            if remote:
+                remote_ids.add(remote)
     progress["duplicate_messages"] += len(batch) - len(fresh)
     if not fresh:
         return
@@ -184,9 +278,11 @@ def _store(system, sid, account, batch, progress):
             "chatlab": {"generator": "PKAS Weport local text", "version": "1"},
             "meta": {
                 "sessionId": sid,
-                "name": info["name"] if info else "文件传输助手",
+                "name": info["name"] if info else (discovered_name or "文件传输助手"),
                 "platform": "wechat",
-                "type": info["conversation_type"] if info else "private",
+                "type": info["conversation_type"]
+                if info
+                else ("group" if sid.endswith("@chatroom") else "private"),
                 "ownerId": account,
             },
             "members": [],
@@ -262,7 +358,15 @@ def sync_text(system, state, progress, *, now_ms, min_free_bytes, save):
             _require(shutil.disk_usage(system.settings.data_root).free >= min_free_bytes)
             progress["error_code"] = "weport_local_page"
             start = max(since, cursor.get(sid, since) - OVERLAP_SECONDS)
-            batch = _read_window(http, sid, account, start, upper)
+            batch = _read_window(
+                http,
+                sid,
+                account,
+                start,
+                upper,
+                images=state.get("image_records") is True,
+                replies=state.get("text_replies") is True,
+            )
             if batch or index % 20 == 19 or index == len(sessions) - 1:
                 progress["error_code"] = "weport_local_account"
                 _owner(http, account)

@@ -7,6 +7,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from pkas.evidence_guard import CitedClaim, guard
+from pkas.weport_media import attach as attach_images
+
 
 class UnifiedSearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=500)
@@ -24,11 +27,16 @@ class UnifiedSearchRequest(BaseModel):
     rerank_mode: Literal["auto", "never", "always"] = "auto"
     expand_parent: bool = True
     retrieval_mode: Literal["a", "b", "ab"] = "ab"
+    subject: str | None = Field(default=None, min_length=1, max_length=120)
+    claims: list[CitedClaim] | None = Field(default=None, min_length=1, max_length=30)
 
 
 def unified_search(system, request: UnifiedSearchRequest) -> dict:
     if not request.query.strip():
         raise ValueError("请输入有效关键词")
+    if request.claims is not None:
+        # Verification always obtains its own evidence; never transmit the draft.
+        request = request.model_copy(update={"retrieval_mode": "a", "rerank_mode": "never"})
     started = time.monotonic()
     groups, warnings, results = {}, [], []
     mode, health = "chat_fts_only", None
@@ -56,9 +64,9 @@ def unified_search(system, request: UnifiedSearchRequest) -> dict:
         groups["files"] = {"status": "ok", "results": response.results, "mode": mode}
         results.extend(response.results)
     if "chats" in request.scopes:
-        if request.domain:
+        if request.domain or request.workspace_path:
             groups["chats"] = {"status": "error", "results": []}
-            warnings.append("聊天暂不支持领域过滤，未执行聊天查询；请清空领域后重试。")
+            warnings.append("聊天暂不支持领域过滤或项目路径限制，未执行聊天查询。")
         else:
             try:
                 chats = system.customers.search_messages(
@@ -67,9 +75,14 @@ def unified_search(system, request: UnifiedSearchRequest) -> dict:
                     include_candidates=True,
                     include_restricted=request.include_restricted,
                 )
+                if request.include_restricted:
+                    try:
+                        attach_images(system.settings.database_path.parent, chats)
+                    except (OSError, ValueError, sqlite3.Error):
+                        warnings.append("部分本地图片或索引不可用，本次仍保留聊天原文。")
                 semantic = []
                 semantic_mode = "not_requested"
-                if request.include_restricted:
+                if request.include_restricted and request.retrieval_mode != "a":
                     semantic_response = system.customer_semantic.search(
                         request.query, limit=request.limit
                     )
@@ -82,7 +95,7 @@ def unified_search(system, request: UnifiedSearchRequest) -> dict:
                             "聊天原文仍留在本机；本次语义检索使用受限的会话摘要向量，"
                             "查询词会发送到已配置的 Embedding 服务。"
                         )
-                else:
+                elif not request.include_restricted:
                     warnings.append(
                         "聊天语义摘要属于受限资料；未明确包含受限内容时，本次只使用本地全文检索。"
                     )
@@ -101,14 +114,23 @@ def unified_search(system, request: UnifiedSearchRequest) -> dict:
                 warnings.append("聊天索引读取失败，不能视为没有资料。")
         if not request.include_restricted:
             warnings.append("未包含受限聊天，需要时请明确选择本机可见范围。")
+    grounding = guard(
+        system, groups, restricted=request.include_restricted,
+        subject=request.subject, claims=request.claims,
+    )
+    if grounding["status"] == "conflict":
+        warnings.append("原文中存在不一致的说法，请并列核对来源和时间。")
+    if request.claims and grounding["verification"]["rejected"]:
+        warnings.append("已移除无原文支持或存在冲突的断言。")
     return {
+        "grounding": grounding,
         "contract": "pkas.search.v1",
         "mode": mode,
         "health": health,
         "results": results,
         "groups": groups,
         "warnings": list(dict.fromkeys(warnings)),
-        "parameters": request.model_dump(),
+        "parameters": request.model_dump(exclude={"claims"}),
         "scopes": request.scopes,
         "include_restricted": request.include_restricted,
         "task_records_included": False,
