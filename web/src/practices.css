@@ -1,0 +1,32 @@
+.practice-desk { display: grid; gap: 18px; min-width: 0; line-height: 1.65; color: #dbe7f3; }
+.practice-desk .pd-line { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.practice-desk :is(button,select,input:not([type=checkbox])) {
+  background: #112230; border: 1px solid #355366; color: #e7f1fc; border-radius: 7px;
+  padding: 9px 13px; font: inherit; line-height: 1.35; min-width: 0; max-width: 100%;
+}
+.practice-desk button, .practice-desk summary { cursor: pointer; }
+.practice-desk button:disabled { opacity: .5; cursor: default; }
+.practice-desk button[aria-pressed=true], .practice-desk button:enabled:hover {
+  border-color: #40cec0; background: #103232; color: #c5fff5;
+}
+.practice-desk .pd-line label { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+.practice-desk input[type=checkbox] { width: 16px; height: 16px; accent-color: #51e4d3; }
+.practice-desk [role=alert] { color: #ffc17c; }
+.practice-desk .pd-grid { display: grid; grid-template-columns: minmax(235px, 32%) minmax(0, 1fr); gap: 16px; align-items: start; }
+.practice-desk .pd-list { display: grid; gap: 6px; max-height: 66vh; overflow: auto; padding-right: 5px; }
+.practice-desk .pd-list > button { display: grid; gap: 6px; text-align: left; background: #101c27; padding: 14px; }
+.practice-desk :is(button,article,dd) { overflow-wrap: anywhere; white-space: normal; }
+.practice-desk article { border: 1px solid var(--line); padding: 22px; background: #101a24; border-radius: 10px; }
+.practice-desk h2 { font-size: 21px; margin: 8px 0; }
+.practice-desk p { margin: 6px 0 12px; color: #c6d6e5; }
+.practice-desk small, .practice-desk dt { color: #90b0c4; font-size: 13px; }
+.practice-desk .pd-method { background: #0c292e; border-left: 3px solid #40cec0; padding: 12px 16px; }
+.practice-desk .pd-method p { margin-bottom: 0; white-space: pre-wrap; }
+.practice-desk dl > div { display: grid; grid-template-columns: 78px minmax(0,1fr); border-bottom: 1px solid var(--line); padding: 9px 0; }
+.practice-desk dd { margin: 0; }
+.practice-desk summary { color: #83e7de; }
+.practice-desk details > input { margin: 12px 0; width: 100%; }
+@media (max-width: 940px) {
+  .practice-desk .pd-grid { grid-template-columns: minmax(0,1fr); }
+  .practice-desk .pd-list { max-height: 35vh; }
+}

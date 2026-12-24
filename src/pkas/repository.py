@@ -1,4 +1,5 @@
 import hashlib
+import heapq
 import json
 import re
 import sqlite3
@@ -1634,22 +1635,25 @@ class Repository:
             params.extend(scope_params)
         if not include_restricted:
             clauses.append("privacy <> 'restricted'")
-        params.append(min(500, max(50, limit * 10)))
+        # Rank eligible facts before truncating. A recency window silently
+        # discarded old exact matches. Bound memory, not the candidate set.
+        if limit <= 0:
+            return []
         with self.database.connect() as connection:
-            rows = [
-                dict(row)
-                for row in connection.execute(
-                    f"""
-                    SELECT id, domain, knowledge_type, title, content, confidence,
-                           review_status, privacy, valid_from, supersedes, created_at
-                    FROM knowledge_items
-                    WHERE {" AND ".join(clauses)}
-                    ORDER BY updated_at DESC
-                    LIMIT ?
-                    """,
-                    params,
-                ).fetchall()
-            ]
+            cursor = connection.execute(
+                f"""SELECT id, domain, knowledge_type, title, content, confidence,
+                           review_status, privacy, valid_from, supersedes, created_at, updated_at
+                    FROM knowledge_items WHERE {" AND ".join(clauses)}""",
+                params,
+            )
+            rows = heapq.nlargest(
+                min(limit, 500),
+                (dict(row) for row in cursor),
+                key=lambda row: (
+                    self._local_relevance(query, row["title"], row["content"], 0.0),
+                    row["updated_at"], row["id"],
+                ),
+            )
             evidence_by_item: dict[str, list[str]] = {}
             if rows:
                 placeholders = ",".join("?" for _ in rows)
@@ -1728,7 +1732,8 @@ class Repository:
                     """
                     SELECT id, title, content, domain, privacy, knowledge_type,
                            confidence, review_status, created_at
-                    FROM knowledge_items WHERE id = ?
+                    FROM knowledge_items WHERE id = ? AND valid_to IS NULL
+                      AND review_status = 'approved'
                     """,
                     (document_id,),
                 ).fetchone()
@@ -1913,24 +1918,27 @@ class Repository:
         now = utc_now()
         item_id = new_id("kni")
         with self.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
                 """
                 SELECT * FROM knowledge_items
                 WHERE domain = ? AND knowledge_type = ? AND title = ? AND valid_to IS NULL
+                  AND review_status = 'approved'
                 ORDER BY updated_at DESC LIMIT 1
                 """,
                 (domain, knowledge_type, clean_title),
             ).fetchone()
-            if existing and existing["content"] == clean_content:
-                result = dict(existing)
+            duplicate = connection.execute(
+                """SELECT * FROM knowledge_items WHERE domain=? AND knowledge_type=?
+                   AND title=? AND content=? AND privacy=? AND valid_to IS NULL
+                   AND review_status IN ('candidate', 'approved') LIMIT 1""",
+                (domain, knowledge_type, clean_title, clean_content, privacy),
+            ).fetchone()
+            if duplicate:
+                result = dict(duplicate)
                 result["status"] = "duplicate"
                 return result
             supersedes = existing["id"] if existing else None
-            if existing:
-                connection.execute(
-                    "UPDATE knowledge_items SET valid_to = ?, updated_at = ? WHERE id = ?",
-                    (now, now, existing["id"]),
-                )
             connection.execute(
                 """
                 INSERT INTO knowledge_items(
@@ -1987,6 +1995,36 @@ class Repository:
             "status": "created",
             "created_at": now,
         }
+
+    def review_knowledge_candidate(self, item_id: str, decision: str) -> None:
+        if decision not in {"approved", "rejected"}:
+            raise ValueError("无效审核决定")
+        now = utc_now()
+        with self.database.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            item = db.execute(
+                "SELECT * FROM knowledge_items WHERE id=? AND review_status='candidate' "
+                "AND valid_to IS NULL", (item_id,),
+            ).fetchone()
+            if not item:
+                raise ValueError("待审核记录不存在")
+            if decision == "approved":
+                active = db.execute(
+                    """SELECT id FROM knowledge_items WHERE domain=? AND knowledge_type=?
+                       AND title=? AND valid_to IS NULL AND review_status='approved'""",
+                    (item["domain"], item["knowledge_type"], item["title"]),
+                ).fetchall()
+                if [r["id"] for r in active] != (
+                    [item["supersedes"]] if item["supersedes"] else []
+                ):
+                    raise ValueError("正式版本已变化，请重新核对")
+                if active:
+                    db.execute("UPDATE knowledge_items SET valid_to=?, updated_at=? WHERE id=?",
+                               (now, now, active[0]["id"]))
+            db.execute("UPDATE knowledge_items SET review_status=?,updated_at=? WHERE id=?",
+                       (decision, now, item_id))
+            self._audit(db, "knowledge_reviewed", "knowledge_item", item_id, {"decision":decision})
+            db.commit()
 
     def list_knowledge_items(self, limit: int = 100) -> list[dict[str, Any]]:
         with self.database.connect() as connection:

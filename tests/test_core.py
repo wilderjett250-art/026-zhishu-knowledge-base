@@ -307,4 +307,23 @@ def test_project_knowledge_candidate_requires_approval_before_search(
     assert second["supersedes"] == first["id"]
     active = knowledge_system.repository.search("PKAS 当前开发状态", domain="work")
     assert all(result["document_id"] != second["id"] for result in active)
+    assert any(result["document_id"] == first["id"] for result in active)
+    knowledge_system.repository.review_knowledge_candidate(second["id"], "approved")
+    active = knowledge_system.repository.search("PKAS 当前开发状态", domain="work")
+    assert any(result["document_id"] == second["id"] for result in active)
     assert all(result["document_id"] != first["id"] for result in active)
+
+
+def test_knowledge_search_relevance_precedes_recency(knowledge_system):
+    repo = knowledge_system.repository
+    with repo.database.connect() as db:
+        db.executemany(
+            """INSERT INTO knowledge_items(
+               id,domain,knowledge_type,title,content,confidence,review_status,
+               privacy,created_at,updated_at)
+               VALUES(?, 'work','solution',?, 'demo','high','approved','private',?,?)""",
+            [(f"kni_{i}", "旧版分时纠偏" if not i else f"无关事项{i}", str(i), f"{i:04d}")
+             for i in range(605)],
+        )
+        db.commit()
+    assert repo.search("旧版分时纠偏", limit=1)[0]["document_id"] == "kni_0"

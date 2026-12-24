@@ -5,12 +5,13 @@ import DesktopTitlebar from "./DesktopTitlebar";
 
 const CapabilityCenter = lazy(() => import("./CapabilityCenter"));
 const RagLab = lazy(() => import("./RagLab"));
+const Practices = lazy(() => import("./Practices"));
 const ReadinessCenter = lazy(() => import("./ReadinessCenter"));
 const RuntimeCenter = lazy(() => import("./RuntimeCenter"));
 const FoundationCenter = lazy(() => import("./FoundationCenter"));
 const DocumentParsingSettings = lazy(() => import("./DocumentParsingSettings"));
 
-type Page = "home" | "foundation" | "runtime" | "readiness" | "capabilities" | "knowledge" | "rag" | "customers" | "timeline" | "import" | "workflows" | "persona" | "distill" | "settings";
+type Page = "home" | "foundation" | "runtime" | "readiness" | "capabilities" | "knowledge" | "practices" | "rag" | "customers" | "timeline" | "import" | "workflows" | "persona" | "distill" | "settings";
 type Json = Record<string, any>;
 
 const nav: Array<{ id: Page; label: string; mark: string }> = [
@@ -20,6 +21,7 @@ const nav: Array<{ id: Page; label: string; mark: string }> = [
   { id: "readiness", label: "系统检查", mark: "检" },
   { id: "capabilities", label: "能力管理", mark: "能" },
   { id: "knowledge", label: "知识检索", mark: "知" },
+  { id: "practices", label: "经验与方案", mark: "策" },
   { id: "rag", label: "检索评测", mark: "评" },
   { id: "customers", label: "客户会话", mark: "客" },
   { id: "timeline", label: "工作记录", mark: "记" },
@@ -43,6 +45,7 @@ const pageMeta: Record<Page, { section: string; title: string; intro: string }> 
   readiness: { section: "系统状态", title: "系统检查", intro: "检查资料索引、检索服务和客户端接入情况。" },
   capabilities: { section: "能力管理", title: "能力管理", intro: "统一查看 Skill、MCP 和客户端配置。" },
   knowledge: { section: "知识检索", title: "知识检索", intro: "检索本机资料，并返回可追溯的原始来源。" },
+  practices: { section: "经验与方案", title: "经验与方案", intro: "按现象查开发经验，按用途找可复用方案。收录只代表可检索，实际效果以验证记录为准。" },
   rag: { section: "检索质量", title: "检索评测", intro: "查看全文、向量和混合检索的覆盖与评测结果。" },
   customers: { section: "客户资料", title: "客户会话", intro: "管理已确认的客户会话、业务事项和回复依据。" },
   timeline: { section: "工作记录", title: "工作记录", intro: "按日期查看已确认事项、推断和待办。" },
@@ -72,7 +75,7 @@ function App() {
   const [pageRefresh, setPageRefresh] = useState(0);
 
   const refresh = useCallback(async () => {
-    if (["readiness", "runtime", "foundation", "capabilities", "rag", "timeline", "import"].includes(page)) {
+    if (["readiness", "runtime", "foundation", "capabilities", "rag", "timeline", "import", "practices"].includes(page)) {
       setPageRefresh(value => value + 1);
       return;
     }
@@ -189,6 +192,7 @@ function App() {
           {page === "capabilities" && <DeferredPage><CapabilityCenter key={pageRefresh} /></DeferredPage>}
           {page === "knowledge" && <Knowledge sources={sources} syncRoots={syncRoots} run={run} setEvidence={setEvidence} busy={busy} />}
           {page === "rag" && <DeferredPage><RagLab key={pageRefresh} busy={busy} setEvidence={setEvidence} /></DeferredPage>}
+          {page === "practices" && <DeferredPage><Practices refreshKey={pageRefresh} /></DeferredPage>}
           {page === "customers" && <CustomersPanel customers={customers} signals={customerSignals} run={run} setEvidence={setEvidence} busy={busy} />}
           {page === "timeline" && <PersonalTimeline key={pageRefresh} run={run} busy={busy} setEvidence={setEvidence} />}
           {page === "import" && <ImportPanel key={pageRefresh} run={run} busy={busy} />}

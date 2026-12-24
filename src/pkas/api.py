@@ -63,6 +63,7 @@ from pkas.intake import (
 from pkas.live_files import LiveFiles, approved
 from pkas.machine_catalog import MachineCatalogConflict, MachineCatalogStart, eligible_scopes
 from pkas.mcp_inspector import McpInspectorConflict, McpInspectorError, McpInspectorService
+from pkas.practice_api import router as practice_router
 from pkas.processing_profiles import (
     ProcessingProfileUpdate,
     list_processing_profiles,
@@ -437,6 +438,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/api/openapi.json",
     )
     app.include_router(summary_router)
+    app.include_router(practice_router)
     app.include_router(rpa_router)
     app.add_middleware(
         CORSMiddleware,

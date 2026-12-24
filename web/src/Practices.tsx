@@ -1,0 +1,128 @@
+import { useEffect, useState } from "react";
+import { api, post } from "./api";
+import "./practices.css";
+
+const base = "/api/practices";
+const kinds = { experience: "开发经验", solution: "优秀方案" };
+const stages = { published: "已收录", candidate: "待审核", retired: "已停用", rejected: "未采用" };
+const basis = { experiment: "实验记录", feedback: "用户反馈", reference: "资料参考", inference: "推断" };
+const confidence = { high: "高", medium: "中", low: "低" };
+type Entry = {
+  uid: string; title: string; project: string; basis: keyof typeof basis; tags: string[];
+  problem: string; method: string; benefit: string; check: string; observation: string;
+  boundary: string; reason?: string; source: string; version: string; license: string;
+  privacy: string; previous?: string; confidence: keyof typeof confidence; stage: keyof typeof stages;
+};
+type Page = { rows: Entry[]; more: boolean };
+
+export default function Practices({ refreshKey }: { refreshKey: number }) {
+  const [filter, setFilter] = useState({ kind: "experience", stage: "published", q: "", restricted: false, offset: 0 });
+  const [page, setPage] = useState<Page>();
+  const [picked, setPicked] = useState("");
+  const [entry, setEntry] = useState<Entry>();
+  const [reason, setReason] = useState("");
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  function change(next: Partial<typeof filter>) {
+    setPage(undefined); setPicked(""); setEntry(undefined); setReason("");
+    setFilter(prev => ({ ...prev, offset: 0, ...next }));
+  }
+  useEffect(() => {
+    let current = true;
+    setError("");
+    post<Page>(base + "/search", filter).then(({ data }) => {
+      if (!current) return;
+      setPage(data); setPicked(data.rows[0]?.uid || ""); setEntry(undefined);
+    }).catch(e => { if (current) { setError(e.message); setPage(undefined); setEntry(undefined); } });
+    return () => { current = false; };
+  }, [filter, refreshKey]);
+
+  useEffect(() => {
+    let current = true;
+    setReason(""); setEntry(undefined);
+    if (picked) {
+      setError("");
+      api<Entry>(base + "/" + picked + "?restricted=" + filter.restricted).then(({ data }) => {
+        if (current) setEntry(data);
+      }).catch(e => { if (current) setError(e.message); });
+    }
+    return () => { current = false; };
+  }, [picked, page, filter.restricted]);
+
+  async function act(action: string) {
+    setError(""); setMessage(""); setBusy(true);
+    try {
+      if (action === "install") {
+        const { data } = await post<{ duplicate: boolean }[]>(base + "/references/install", {});
+        setMessage("新增 " + data.filter(r => !r.duplicate).length + " 条开源参考，已有记录保持不变。");
+        change({ kind: "solution", stage: "published", q: "" });
+      } else if (action === "sync") {
+        const { data } = await post<number>(base + "/vectors/sync", {});
+        setMessage("已同步 " + data + " 条本地向量。受限记录未参与。");
+      } else {
+        await post(base + "/review/" + picked, { decision: action, reason: reason.trim() });
+        setMessage("审核状态已更新。"); change({ offset: filter.offset });
+      }
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  return <div className="practice-desk">
+    <div className="pd-line">
+      {Object.entries(kinds).map(([id, label]) => <button key={id} aria-pressed={filter.kind === id}
+        onClick={() => change({ kind: id, q: "" })}>{label}</button>)}
+      <select aria-label="审核状态" value={filter.stage} onChange={e => change({ stage: e.target.value })}>
+        {Object.entries(stages).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      </select>
+      <form className="pd-line" key={filter.kind + filter.q} onSubmit={e => {
+        e.preventDefault(); change({ q: String(new FormData(e.currentTarget).get("q") || "").trim() });
+      }}>
+        <input name="q" type="search" aria-label="关键词" placeholder="现象、技术或项目名" maxLength={500} defaultValue={filter.q}/>
+        <button>搜索</button>
+      </form>
+      <label><input type="checkbox" checked={filter.restricted} onChange={e => change({ restricted: e.target.checked })}/> 包含受限</label>
+    </div>
+    {error ? <p role="alert">{error} <button onClick={() => change({})}>刷新列表</button></p>
+      : message && <p role="status">{message}</p>}
+    <div className="pd-grid">
+      <div className="pd-list">
+        {page?.rows.map(r => <button key={r.uid} aria-pressed={picked === r.uid} onClick={() => setPicked(r.uid)}>
+          <small>{basis[r.basis]} · {r.project}</small><strong>{r.title}</strong>
+        </button>)}
+        {page && !page.rows.length && <p>没有符合条件的条目。可调整搜索词或切换审核状态。</p>}
+        {!page && !error && <p>正在读取本机记录…</p>}
+        {(filter.offset > 0 || page?.more) && <div className="pd-line">
+          <button disabled={!filter.offset} onClick={() => change({ offset: filter.offset - 20 })}>上一页</button>
+          <button disabled={!page?.more} onClick={() => change({ offset: filter.offset + 20 })}>下一页</button>
+        </div>}
+      </div>
+      <article>{entry ? <>
+        <small>{entry.project} · {basis[entry.basis]} · 依据可信度：{confidence[entry.confidence]} · {stages[entry.stage]}{entry.privacy === "restricted" && " · 受限"}</small>
+        <h2>{entry.title}</h2>
+        <p>{entry.problem}</p>
+        <div className="pd-method"><strong>建议做法</strong><p>{entry.method}</p></div>
+        <dl>{[["预期收益", entry.benefit], ["适用限制", entry.boundary], ["如何验证", entry.check],
+          ["已有依据", entry.observation], ["来源", entry.source], ["版本", entry.version],
+          ["许可", entry.license], ["标签", entry.tags.join(" · ")], ["审核记录", entry.reason]]
+          .map(([label, value]) => value && <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+        {(entry.stage === "candidate" || entry.stage === "published") && <details>
+          <summary>{entry.stage === "published" ? "停用此条目" : entry.previous ? "审核修订 · 收录后将替换当前版本" : "审核条目"}</summary>
+          <input aria-label="审核理由" placeholder="填写审核理由，勿填敏感信息" value={reason} onChange={e => setReason(e.target.value)} maxLength={300}/>
+          <div className="pd-line">
+            {entry.stage === "candidate" && <button disabled={busy || !reason.trim()} onClick={() => act("publish")}>确认收录</button>}
+            <button disabled={busy || !reason.trim()} onClick={() => act(entry.stage === "candidate" ? "reject" : "retire")}>
+              {entry.stage === "candidate" ? "不采用" : "确认停用"}</button>
+          </div>
+        </details>}
+      </> : <p>{picked ? "正在加载详情…" : "选择一条记录，查看做法和适用限制。"}</p>}</article>
+    </div>
+    <details><summary>资料与索引管理</summary>
+      <p>通过 MCP 提交脱敏草稿，在「待审核」中核对来源后收录。不会自动采集对话。内置参考来自公开项目，不包含个人记录。</p>
+      <div className="pd-line">
+        <button disabled={busy} onClick={() => act("install")}>导入 5 条开源参考</button>
+        <button disabled={busy} onClick={() => act("sync")}>同步本机向量索引</button>
+      </div>
+    </details>
+  </div>;
+}
