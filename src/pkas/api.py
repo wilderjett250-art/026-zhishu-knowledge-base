@@ -500,6 +500,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """
         data = request.app.state.runtime_manager.status()
         data["thread_journal"] = request.app.state.thread_journal.status()
+        # Bounded JSON receipts must not wait for historical queue aggregation.
+        data["sync_diagnostics"] = read_run_receipts(resolved_settings.data_root)
         return success("已连接本机知识服务", data)
 
     @app.get("/api/runtime/storage", response_model=Envelope)
@@ -554,17 +556,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             restricted_clause = ""
             if not vector_settings.embedding_allow_restricted_remote_processing:
                 restricted_clause = " AND c.privacy <> 'restricted'"
+            # Avoid an outbox-index scan and two random lookups per historical
+            # event. Build the eligible IDs once; still count events, not IDs.
             actionable = {
                 row[0]: row[1]
                 for row in connection.execute(
-                    f"""SELECT o.status,COUNT(*)
-                    FROM index_outbox o
-                    JOIN chunks c ON c.id=o.entity_id
-                    JOIN sources s ON s.id=c.source_id
+                    f"""WITH eligible AS MATERIALIZED (
+                        SELECT c.id FROM sources s CROSS JOIN chunks c ON c.source_id=s.id
+                        WHERE s.status='indexed'
+                          AND s.source_type NOT IN ('codex-turn','thread-summary','thread-journal')
+                          {scope_clause}{restricted_clause}
+                    )
+                    SELECT o.status,COUNT(*) FROM index_outbox AS o NOT INDEXED
                     WHERE o.entity_type='chunk' AND o.operation='upsert'
-                      AND s.status='indexed'
-                      AND s.source_type NOT IN ('codex-turn','thread-summary','thread-journal')
-                      {scope_clause}{restricted_clause}
+                      AND o.entity_id IN (SELECT id FROM eligible)
                     GROUP BY o.status"""
                 ).fetchall()
             }

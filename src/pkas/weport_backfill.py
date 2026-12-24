@@ -153,7 +153,7 @@ def run(settings, lower, upper, *, images, apply, report, selected=None, replies
                 (state["account_id"],),
             ).fetchone()
         )
-    with httpx.Client(trust_env=False, follow_redirects=False, timeout=40) as http:
+    with httpx.Client(trust_env=False, follow_redirects=False, timeout=120) as http:
         counts, added = collect(
             system,
             state,

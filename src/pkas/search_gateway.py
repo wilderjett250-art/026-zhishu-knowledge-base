@@ -90,7 +90,7 @@ def unified_search(system, request: UnifiedSearchRequest) -> dict:
                     semantic_mode = semantic_response.status
                     if semantic_response.warning:
                         warnings.append(semantic_response.warning)
-                    else:
+                    elif semantic_mode != "local_extract":
                         warnings.append(
                             "聊天原文仍留在本机；本次语义检索使用受限的会话摘要向量，"
                             "查询词会发送到已配置的 Embedding 服务。"

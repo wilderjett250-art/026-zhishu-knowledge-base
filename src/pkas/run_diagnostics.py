@@ -10,6 +10,9 @@ from typing import Any
 MAX_ISSUES = 20
 MAX_COUNTER = 2**53 - 1  # Values remain exact in the desktop's JavaScript UI.
 COUNTER_NAMES = frozenset({
+    "weflow_duplicates", "chat_vectors", "changed", "doc_vectors", "doc_pending",
+    "weport_ready", "qdrant_ready", "sync_ok", "mcp_enabled", "checked", "last_message",
+    "last_sync", "recovered", "messages", "due", "triggered",
     "full_sync_due", "selected_roots", "disabled_roots", "weflow_enabled", "weport_inbox_enabled",
     "weflow_export_skipped", "weflow_candidate_sessions", "weflow_imported_messages",
     "weflow_import_low_disk", "weflow_import_failed", "failed_roots", "warning_roots",
@@ -19,6 +22,14 @@ COUNTER_NAMES = frozenset({
     "weflow_export_wait_ms", "weflow_import_ms", "local_refresh_ms", "worker_total_ms",
 })
 ACTION = {
+    "chat_fts_mismatch": "消息与全文索引计数不一致，请在备份后核对索引。",
+    "weport_offline": "请从已配置的 Weport 入口启动，检查本机 5031、账号和版本。",
+    "vector_offline": "检查本机 Qdrant 端口、集合与实际点数。全文索引仍可使用。",
+    "chat_vector_failed": "检查本地摘要模型、会话授权与可用空间。不会改用云端。",
+    "documents_pending": "核对已批准的 L3 资料与向量队列；未登记的内容不会上传。",
+    "nightly_incomplete": "检查最近同步回执、每日标记和会话进度；未完成时按计划补跑。",
+    "mcp_disabled": "核对 Codex 个人知识库 MCP 配置，变更后需重新加载客户端。",
+    "continuity_failed": "核对自动恢复配置、权限和本机数据目录。",
     "root_failed": "检查该资料源是否仍存在且有读取权限，再手动重试；不要扩大扫描范围。",
     "root_partial": "在资料来源台账筛选失败项，按文件原因修复权限或解析后重试。",
     "classification_retry": "文件可能正在写入或暂不可读；保持待复查，稳定后重新同步。",
@@ -279,7 +290,7 @@ def write_run_receipt(
     issues: list[dict[str, Any]],
     run_id: str | None = None,
 ) -> Path:
-    if kind not in {"sync", "scheduled-sync"}:
+    if kind not in {"sync", "scheduled-sync", "continuity"}:
         raise ValueError("未知运行类型")
     home = data_root / "runs" / "diagnostics" / kind
     home.mkdir(parents=True, exist_ok=True)
@@ -393,7 +404,7 @@ def _combine_receipts(rows: list[Any], *, kind: str) -> list[dict[str, Any]]:
 def read_run_receipts(data_root: Path) -> dict[str, Any]:
     home = data_root / "runs" / "diagnostics"
     result = {}
-    for kind in ("sync", "scheduled-sync"):
+    for kind in ("sync", "scheduled-sync", "continuity"):
         recent = _read(home / kind / "recent-issues.json", [])
         latest = _read(home / kind / "latest.json", None)
         latest_rows = [latest]

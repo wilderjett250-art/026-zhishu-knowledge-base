@@ -1,3 +1,5 @@
+import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -11,6 +13,8 @@ from pkas.usage_metrics import UsageMetrics
 
 
 class FakeChildProcess:
+    pid = 1234
+
     def poll(self):
         return None
 
@@ -88,6 +92,12 @@ def test_runtime_manager_starts_packaged_qdrant_from_resource_root(test_settings
     result = manager.control("qdrant", "start")
 
     assert launched["arguments"] == [str(executable)]
+    marker = test_settings.data_root / "runtime/qdrant-owner.json"
+    assert json.loads(marker.read_text(encoding="utf-8")) == {
+        "parent": os.getpid(),
+        "pid": FakeChildProcess.pid,
+        "storage": _display_path(test_settings.data_root / "qdrant/storage"),
+    }
     assert launched["environment"]["PKAS_PROJECT_ROOT"] == str(test_settings.project_root)
     assert launched["environment"]["PKAS_DATA_ROOT"] == str(test_settings.data_root)
     assert launched["environment"]["PKAS_QDRANT_URL"] == test_settings.qdrant_url
@@ -131,6 +141,12 @@ def test_api_usage_and_confirmation_gate(test_settings):
 
 
 def test_runtime_brief_avoids_slow_database_queue_queries(test_settings, monkeypatch):
+    from pkas.run_diagnostics import write_run_receipt
+
+    write_run_receipt(
+        test_settings.data_root, kind="continuity", status="completed",
+        counts={"sync_ok": 1, "checked": 7}, issues=[],
+    )
     with TestClient(create_app(test_settings)) as client:
         def database_access_is_not_allowed():
             raise AssertionError("brief endpoint must not read queue or usage tables")
@@ -143,6 +159,8 @@ def test_runtime_brief_avoids_slow_database_queue_queries(test_settings, monkeyp
     assert response.status_code == 200
     payload = response.json()["data"]
     assert payload["services"][0]["id"] == "api"
+    current = payload["sync_diagnostics"]["continuity"]["latest"]
+    assert current["status"] == "completed" and current["counts"]["checked"] == 7
     assert "thread_journal" in payload
     assert "queues" not in payload
     assert "usage" not in payload

@@ -350,7 +350,8 @@ def sync_text(system, state, progress, *, now_ms, min_free_bytes, save):
     progress["error_code"] = "weport_local_unavailable"
     _check_process(state)
     last_save = time.monotonic()
-    with httpx.Client(trust_env=False, follow_redirects=False, timeout=20) as http:
+    # The local provider may still be warming up after Windows logon.
+    with httpx.Client(trust_env=False, follow_redirects=False, timeout=90) as http:
         progress["error_code"] = "weport_local_account"
         _owner(http, account)
         for index, sid in enumerate(sessions):
@@ -358,15 +359,19 @@ def sync_text(system, state, progress, *, now_ms, min_free_bytes, save):
             _require(shutil.disk_usage(system.settings.data_root).free >= min_free_bytes)
             progress["error_code"] = "weport_local_page"
             start = max(since, cursor.get(sid, since) - OVERLAP_SECONDS)
-            batch = _read_window(
-                http,
-                sid,
-                account,
-                start,
-                upper,
-                images=state.get("image_records") is True,
-                replies=state.get("text_replies") is True,
-            )
+            for attempt in range(2):
+                try:
+                    batch = _read_window(
+                        http, sid, account, start, upper,
+                        images=state.get("image_records") is True,
+                        replies=state.get("text_replies") is True,
+                    )
+                    break
+                except httpx.TransportError:
+                    if attempt:
+                        raise
+                    _check_process(state)
+                    _owner(http, account)
             if batch or index % 20 == 19 or index == len(sessions) - 1:
                 progress["error_code"] = "weport_local_account"
                 _owner(http, account)

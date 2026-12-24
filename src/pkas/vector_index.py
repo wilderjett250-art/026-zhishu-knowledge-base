@@ -420,11 +420,18 @@ class QdrantVectorIndex:
                 refreshed += len(points)
         return refreshed, missing
 
-    def sync(self, *, max_chunks: int | None = None) -> dict[str, Any]:
+    def sync(
+        self, *, max_chunks: int | None = None, additive_only: bool = False
+    ) -> dict[str, Any]:
         if not self.enabled:
             return {"status": "warning", "indexed": 0, "skipped": 0,
                     "warning": "云端 Embedding 尚未在本机启用或配置。"}
         candidates = self._candidates()
+        if additive_only and any(
+            item.get("requested_processing_level") != "L3" or item["privacy"] == "restricted"
+            or item["source_type"] == "wechat-summary" for item in candidates
+        ):
+            raise VectorIndexError("自动增量只能处理已批准的非受限 L3 文档。")
         with self.database.connect() as connection:
             state_rows = connection.execute(
                 """
@@ -464,36 +471,38 @@ class QdrantVectorIndex:
         client = self._get_client()
         if self._collection_exists(client):
             self._ensure_payload_indexes(client)
-        removed = self._remove_stale(client, candidate_ids)
-        with self.database.connect() as connection:
-            if candidate_ids:
-                placeholders = ",".join("?" for _ in candidate_ids)
-                connection.execute(
-                    f"""
-                    DELETE FROM vector_index_state
-                    WHERE provider = ? AND model = ? AND collection_name = ?
-                      AND chunk_id NOT IN ({placeholders})
-                    """,
-                    (
-                        self.embedding.provider_name,
-                        self.embedding.model_name,
-                        self.settings.qdrant_collection,
-                        *sorted(candidate_ids),
-                    ),
-                )
-            else:
-                connection.execute(
-                    """
-                    DELETE FROM vector_index_state
-                    WHERE provider = ? AND model = ? AND collection_name = ?
-                    """,
-                    (
-                        self.embedding.provider_name,
-                        self.embedding.model_name,
-                        self.settings.qdrant_collection,
-                    ),
-                )
-            connection.commit()
+        removed = 0
+        if not additive_only:
+            removed = self._remove_stale(client, candidate_ids)
+            with self.database.connect() as connection:
+                if candidate_ids:
+                    placeholders = ",".join("?" for _ in candidate_ids)
+                    connection.execute(
+                        f"""
+                        DELETE FROM vector_index_state
+                        WHERE provider = ? AND model = ? AND collection_name = ?
+                          AND chunk_id NOT IN ({placeholders})
+                        """,
+                        (
+                            self.embedding.provider_name,
+                            self.embedding.model_name,
+                            self.settings.qdrant_collection,
+                            *sorted(candidate_ids),
+                        ),
+                    )
+                else:
+                    connection.execute(
+                        """
+                        DELETE FROM vector_index_state
+                        WHERE provider = ? AND model = ? AND collection_name = ?
+                        """,
+                        (
+                            self.embedding.provider_name,
+                            self.embedding.model_name,
+                            self.settings.qdrant_collection,
+                        ),
+                    )
+                connection.commit()
         if not selected:
             return {
                 "status": "completed",

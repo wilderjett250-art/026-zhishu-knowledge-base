@@ -143,6 +143,7 @@ def _write_report_at(data_root: Path, report: dict[str, Any]) -> str:
             "weflow_export_skipped": int(result.get("weflow_export_status") == "skipped"),
             "weflow_candidate_sessions": int(weflow.get("candidate_sessions") or 0),
             "weflow_imported_messages": int(weflow.get("imported_messages") or 0),
+            "weflow_duplicates": int(weflow.get("duplicate_messages") or 0),
             "weflow_import_low_disk": int(weflow.get("error_code") == "low_disk_space"),
             "weflow_import_failed": int(weflow.get("status") == "failed"),
             "failed_roots": int(full.get("failed_roots") or 0),

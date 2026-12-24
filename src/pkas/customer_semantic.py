@@ -318,6 +318,20 @@ class CustomerSemanticIndex:
         return self.vector_index.sync(max_chunks=max_chunks)
 
     def search(self, query: str, *, limit: int) -> VectorSearchResult:
+        # Local mode is exclusive: never turn a missing model into permission
+        # to transmit the query. Historical BGE-M3 points stay intact.
+        from pathlib import Path
+
+        from pkas import chat_local
+        from pkas.weflow_daily import _load_state
+
+        try:
+            model = chat_local.config(self.settings.data_root).get("local_chat_model")
+            if model:
+                rows = chat_local.search(self, _load_state(self), Path(model), query, limit)
+                return VectorSearchResult(rows, "local_extract")
+        except Exception:
+            return VectorSearchResult([], "warning", "本地聊天向量不可用，保留本地全文检索。")
         coverage = self.vector_index.coverage()
         if not coverage["eligible"]:
             return VectorSearchResult([], "not_indexed")

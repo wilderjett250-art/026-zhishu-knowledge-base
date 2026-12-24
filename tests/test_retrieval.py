@@ -205,6 +205,13 @@ def test_vector_sync_is_incremental_and_semantic_search_keeps_provenance(
             (imported["source_id"],),
         )
         connection.commit()
+    # Background refresh must not prune a stale point or its registry entry;
+    # only explicit reconciliation may do so.
+    automatic = vector_index.sync(max_chunks=128, additive_only=True)
+    assert automatic["removed"] == automatic["indexed"] == 0
+    assert vector_index._client.count(
+        collection_name=knowledge_system.settings.qdrant_collection, exact=True
+    ).count == first["indexed"]
     cleanup = vector_index.sync()
     semantic_after_cleanup = vector_index.search(
         "iPhone 故障",
@@ -214,6 +221,24 @@ def test_vector_sync_is_incremental_and_semantic_search_keeps_provenance(
     )
     assert cleanup["removed"] >= 1
     assert semantic_after_cleanup.items == []
+
+
+def test_background_refresh_embeds_only_nonrestricted_l3(knowledge_system: KnowledgeSystem) -> None:
+    sys = knowledge_system
+    examples = [("allowed", "private"), ("limited", "restricted"), ("summary", "private")]
+    for label, privacy in examples:
+        imported = sys.ingestion.import_text(
+            text=f"Example {label}", title=label, original_uri=f"memory://{label}",
+            source_type="manual-note", domain="work", privacy=privacy,
+        )
+        if label != "summary":
+            _mark_l3(sys, imported["source_id"])
+    index = QdrantVectorIndex(sys.settings, sys.database, sys.repository, FakeEmbeddingProvider())
+    index._client = QdrantClient(location=":memory:")
+    assert len(index._candidates()) == 1
+    assert index._candidates()[0]["title"] == "allowed"
+    assert index.sync(max_chunks=128, additive_only=True)["indexed"] == 1
+    assert index.sync(max_chunks=128, additive_only=True)["indexed"] == 0
 
 
 def test_vector_coverage_and_search_exclude_unreviewed_thread_summaries(

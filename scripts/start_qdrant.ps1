@@ -77,12 +77,13 @@ $process = Start-Process -FilePath $executable `
     grpc_port = $GrpcPort
 } | ConvertTo-Json -Compress | Set-Content -LiteralPath $pidPath -Encoding UTF8
 
-$deadline = (Get-Date).AddSeconds(30)
+$deadline = (Get-Date).AddSeconds(120)
 $health = $null
 do {
+    if ($process.HasExited) { break }
     Start-Sleep -Milliseconds 500
     $listening = Get-NetTCPConnection -LocalPort $HttpPort -State Listen -ErrorAction SilentlyContinue
-    if ($null -ne $listening) {
+    if ($null -ne $listening -and $listening.OwningProcess -eq $process.Id) {
         try {
             $health = Invoke-RestMethod -Uri "http://127.0.0.1:$HttpPort/" -TimeoutSec 2
         } catch {
@@ -92,10 +93,10 @@ do {
 } while ($null -eq $health -and (Get-Date) -lt $deadline)
 
 if ($null -eq $health) {
-    if (Test-Path -LiteralPath $pidPath) {
+    if ($process.HasExited -and (Test-Path -LiteralPath $pidPath)) {
         Remove-Item -LiteralPath $pidPath -Force
     }
-    throw "Qdrant did not pass HTTP health check within 30 seconds. Log: $stderrLog"
+    throw "Qdrant is not ready yet or exited during startup. Log: $stderrLog"
 }
 
 [pscustomobject]@{

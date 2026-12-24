@@ -276,6 +276,16 @@ class RuntimeManager:
                         stderr=log,
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
+                if name == "qdrant":
+                    # Diagnostic only. Never use this receipt to control a PID.
+                    receipt = run / "qdrant-owner.json"
+                    temp = receipt.with_suffix(f".{os.getpid()}.tmp")
+                    temp.write_text(json.dumps({
+                        "parent": os.getpid(),
+                        "pid": self.children[name].pid,
+                        "storage": _display_path(self.settings.data_root / "qdrant" / "storage"),
+                    }), encoding="utf-8")
+                    temp.replace(receipt)
                 self.errors.pop(name, None)
             except OSError:
                 self.errors[name] = "进程启动失败，请检查本地依赖"

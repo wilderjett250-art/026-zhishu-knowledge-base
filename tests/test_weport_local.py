@@ -1,5 +1,6 @@
 import json
 import shutil
+from pathlib import Path
 
 import httpx
 import pytest
@@ -10,6 +11,37 @@ from pkas.weflow_daily import run_daily_import
 NOW = 1_790_000_100
 WHO = "synthetic-owner"
 SID = "filehelper"
+
+
+def test_replay_receipt_and_offline_summary(knowledge_system, live, monkeypatch, tmp_path):
+    from pkas.scheduled_sync_worker import _write_report_at
+
+    first = run_daily_import(knowledge_system)
+    assert first["imported_messages"] == 1
+    replay = run_daily_import(knowledge_system)
+    path = _write_report_at(tmp_path, {"status": "completed", "result": {"weflow_import": replay}})
+    receipt = json.loads(Path(path).read_text(encoding="utf8"))
+    assert receipt["counts"]["weflow_duplicates"] == 1
+    from pkas import chat_local
+    from pkas.weflow_daily import _load_state
+
+    calls = []
+
+    def embed(model, texts):
+        calls.append(len(texts))
+        return [[1.0] + [0.0] * 511 for _ in texts]
+
+    monkeypatch.setattr(chat_local, "encode", embed)
+    state = _load_state(knowledge_system)
+    assert chat_local.refresh(knowledge_system, state, tmp_path)["changed"] == 1
+    assert chat_local.refresh(knowledge_system, state, tmp_path)["changed"] == 0
+    assert calls == [1]
+    assert (
+        chat_local.search(knowledge_system, state, tmp_path, "hi", 1)[0]["privacy"] == "restricted"
+    )
+    state["session_ids"] = []
+    assert not chat_local.search(knowledge_system, state, tmp_path, "hi", 1)
+    assert "alpha" not in json.dumps(receipt)
 
 
 def msg(at=NOW - 10, text="alpha", **extra):
