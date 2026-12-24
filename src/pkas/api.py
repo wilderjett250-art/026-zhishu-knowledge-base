@@ -2089,6 +2089,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             customer_id=payload.customer_id,
             limit=payload.limit,
             include_restricted=payload.include_restricted,
+            sent_from=payload.sent_from,
+            sent_before=payload.sent_before,
+            is_self=payload.is_self,
         )
         return success(f"找到 {len(items)} 条客户聊天证据", items)
 

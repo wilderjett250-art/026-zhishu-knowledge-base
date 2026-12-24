@@ -600,6 +600,59 @@ def test_catalog_only_root_never_reads_file_for_classification(
     assert "classification" not in json.loads(row["metadata_json"])
 
 
+def test_catalog_delta_writes_only_changed_rows(knowledge_system, source_root):
+    sync = knowledge_system.sync
+    root = sync.register_root(name="metadata", root_path=str(source_root),
+                              connector_type="local_files", sync_mode="catalog")
+    files = [source_root / f"note-{i}.md" for i in range(12)]
+    for f in files:
+        f.write_text("original", encoding="utf8")
+    sync.scan_root(root["id"])
+    with knowledge_system.database.connect() as db:
+        db.executescript("""
+            CREATE TABLE writes(path TEXT);
+            CREATE TRIGGER count_updates AFTER UPDATE ON sync_items BEGIN
+                INSERT INTO writes VALUES(NEW.relative_path);
+            END;
+        """)
+    repeat = sync.scan_root(root["id"])
+    with knowledge_system.database.connect() as db:
+        assert db.execute("SELECT count(*) FROM writes").fetchone()[0] == 0
+    assert repeat["unchanged"] == len(files)
+    assert sync.search_catalog("note-0.md")[0]["last_seen_at"] == (
+        sync.get_root(root["id"])["last_scan_at"]
+    )
+    files[0].write_text("a different size", encoding="utf8")
+    files[1].rename(source_root / "renamed.md")
+    changed = sync.scan_root(root["id"])
+    assert changed["missing"] == 1
+    assert changed["unchanged"] == len(files) - 2
+    with knowledge_system.database.connect() as db:
+        assert sorted(row[0] for row in db.execute("SELECT path FROM writes")) == [
+            "note-0.md", "note-1.md"
+        ]
+    files[1].write_text("restored", encoding="utf8")
+    sync.scan_root(root["id"])
+    assert len(sync.search_catalog("note-1.md")) == 1
+
+
+def test_incomplete_catalog_walk_never_loses_entries(knowledge_system, source_root, monkeypatch):
+    sync = knowledge_system.sync
+    (source_root / "report.md").write_text("original", encoding="utf8")
+    root = sync.register_root(name="metadata", root_path=str(source_root),
+                              connector_type="local_files", sync_mode="catalog")
+    sync.scan_root(root["id"])
+    before = sync.search_catalog("report.md")
+
+    def disconnected(*args, onerror, **kwargs):
+        onerror(OSError("drive offline"))
+
+    monkeypatch.setattr("pkas.sync.os.walk", disconnected)
+    with pytest.raises(OSError, match="drive offline"):
+        sync.scan_root(root["id"])
+    assert before and sync.search_catalog("report.md") == before
+
+
 def test_file_disappearing_between_enumeration_and_stat_is_not_unreadable(
     knowledge_system: KnowledgeSystem, source_root: Path, monkeypatch,
 ) -> None:

@@ -786,7 +786,10 @@ class FoundationService:
         if state not in {"cataloged", "indexed", "skipped", "missing", "error"}:
             raise ValueError("无效状态")
         with self.connect() as c:
-            if not c.execute("SELECT 1 FROM sync_roots WHERE id=?", (root_id,)).fetchone():
+            root = c.execute(
+                "SELECT sync_mode,last_scan_at FROM sync_roots WHERE id=?", (root_id,)
+            ).fetchone()
+            if not root:
                 raise ValueError("资料源不存在")
             rows = c.execute(
                 "SELECT id,relative_path,state,reason,last_seen_at,source_id,metadata_json "
@@ -797,6 +800,8 @@ class FoundationService:
         items = []
         for row in rows[:limit]:
             item = dict(row)
+            if state != "missing" and root["sync_mode"] == "catalog" and root["last_scan_at"]:
+                item["last_seen_at"] = max(item["last_seen_at"], root["last_scan_at"])
             item["stage"], item["explanation"] = processing_state(item["state"], item["reason"])
             # Do not echo arbitrary exception bodies; only stored safe codes.
             reason = item.get("reason") or ""

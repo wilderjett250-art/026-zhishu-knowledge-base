@@ -254,6 +254,9 @@ class CustomerSearchRequest(BaseModel):
     customer_id: str | None = None
     limit: int = Field(default=20, ge=1, le=100)
     include_restricted: bool = False
+    sent_from: int | None = Field(default=None, ge=0, le=253402300799)
+    sent_before: int | None = Field(default=None, ge=0, le=253402300800)
+    is_self: bool | None = None
 
 
 class CustomerReplyContextRequest(BaseModel):

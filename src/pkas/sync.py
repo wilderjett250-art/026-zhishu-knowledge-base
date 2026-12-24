@@ -215,7 +215,9 @@ class SyncService:
                 f"""
                 SELECT i.id, i.root_id, r.name AS root_name, r.connector_type,
                        i.source_uri, i.relative_path, i.byte_size, i.modified_ns,
-                       i.state, i.reason, i.source_id, i.last_seen_at
+                       i.state, i.reason, i.source_id,
+                       CASE WHEN r.sync_mode='catalog' AND r.last_scan_at>i.last_seen_at
+                            THEN r.last_scan_at ELSE i.last_seen_at END AS last_seen_at
                 FROM sync_items i
                 JOIN sync_roots r ON r.id = i.root_id
                 WHERE {' AND '.join(clauses)}
@@ -334,7 +336,13 @@ class SyncService:
                 if path.is_file() and not path.is_symlink():
                     yield path
             return
-        for directory, names, filenames in os.walk(root, followlinks=False):
+        def abort_incomplete_walk(error: OSError) -> None:
+            # A partial enumeration is not evidence that the other files vanished.
+            raise error
+
+        for directory, names, filenames in os.walk(
+            root, followlinks=False, onerror=abort_incomplete_walk
+        ):
             names[:] = [name for name in names if name.casefold() not in skipped_directories]
             base = Path(directory)
             for filename in filenames:
@@ -454,6 +462,43 @@ class SyncService:
             connection.commit()
         return max(0, cursor.rowcount)
 
+    @staticmethod
+    def _catalog_signature(uri: str, fingerprint: str, state: str, reason: str | None) -> bytes:
+        # external_id is case-insensitive. Include the exact path here so that a
+        # case-only rename is still reflected, without retaining long paths in RAM.
+        return hashlib.sha256(f"{uri}\0{fingerprint}\0{state}\0{reason or ''}".encode()).digest()
+
+    def _catalog_snapshot(self, root_id: str) -> dict[str, tuple[bytes, str | None]]:
+        # Stream narrow rows: no source bodies, classification JSON or fetchall.
+        # Keep missing rows only if they still carry a manual source association.
+        with self.database.connect() as db:
+            rows = db.execute(
+                """SELECT external_id,source_uri,fingerprint,state,reason,source_id
+                   FROM sync_items WHERE root_id=? AND
+                   (state<>'missing' OR source_id IS NOT NULL)""",
+                (root_id,),
+            )
+            return {
+                key: (self._catalog_signature(uri, fingerprint, state, reason), source_id)
+                for key, uri, fingerprint, state, reason, source_id in rows
+            }
+
+    def _missing_catalog_items(self, root, remaining, scan_time: str) -> int:
+        if not remaining:
+            return 0
+        # Only previously observed keys absent from the completed walk are missing.
+        # Do not touch later writes or remove source links / history.
+        with self.database.connect() as db:
+            previous = root["last_scan_at"] or ""
+            cursor = db.executemany(
+                """UPDATE sync_items SET state='missing', reason='not_seen_in_latest_scan',
+                   last_seen_at=max(last_seen_at, ?)
+                   WHERE root_id=? AND external_id=? AND state<>'missing' AND last_seen_at<?""",
+                ((previous, root["id"], key, scan_time) for key in remaining),
+            )
+            db.commit()
+            return max(0, cursor.rowcount)
+
     def _scan_local_files(self, root: dict[str, Any], root_path: Path) -> dict[str, Any]:
         scan_time = utc_now()
         counts = {
@@ -481,7 +526,9 @@ class SyncService:
         except (OSError, ValueError):
             # Broken custom category settings must not stop file indexing.
             taxonomy = None
-        existing_items = self._existing_items(root["id"])
+        catalog = root["sync_mode"] == "catalog"
+        remaining = self._catalog_snapshot(root["id"]) if catalog else {}
+        existing_items = {} if catalog else self._existing_items(root["id"])
         pending_items: list[dict[str, Any]] = []
         additional_skips = (
             OBSIDIAN_SKIPPED_DIRECTORIES
@@ -506,6 +553,7 @@ class SyncService:
                     continue
                 counts["unreadable"] += 1
                 external_id = self._external_id(relative)
+                previous = remaining.pop(external_id, None)
                 pending_items.append(
                     {
                         "root_id": root["id"],
@@ -517,7 +565,7 @@ class SyncService:
                         "fingerprint": f"unreadable:{error_code or 'unknown'}",
                         "state": "error",
                         "reason": f"os_error_{error_code or 'unknown'}",
-                        "source_id": None,
+                        "source_id": previous[1] if previous else None,
                         "metadata": {"extension": path.suffix.lower()},
                         "scan_time": scan_time,
                         "indexed_at": None,
@@ -536,6 +584,27 @@ class SyncService:
             source_id = existing.get("source_id") if existing else None
             indexed_at: str | None = None
             metadata: dict[str, Any] = {"extension": path.suffix.lower()}
+
+            if catalog:
+                previous = remaining.pop(external_id, None)
+                if previous:
+                    source_id = previous[1]
+                    sensitive = is_sensitive_path(path)
+                    prior_state = "skipped" if sensitive else "cataloged"
+                    prior_reason = "sensitive_name" if sensitive else None
+                    signature = self._catalog_signature(
+                        str(path), fingerprint, prior_state, prior_reason
+                    )
+                    if previous[0] == signature or (
+                        source_id and not sensitive
+                        and previous[0] == self._catalog_signature(
+                            str(path), fingerprint, "indexed", None
+                        )
+                    ):
+                        counts["unchanged"] += 1
+                        if sensitive:
+                            counts["skipped"] += 1
+                        continue
 
             if is_sensitive_path(path):
                 state = "skipped"
@@ -651,7 +720,10 @@ class SyncService:
                 self._upsert_items(pending_items)
                 pending_items.clear()
         self._upsert_items(pending_items)
-        counts["missing"] = self._mark_missing(root["id"], scan_time)
+        counts["missing"] = (
+            self._missing_catalog_items(root, remaining, scan_time)
+            if catalog else self._mark_missing(root["id"], scan_time)
+        )
         return counts
 
     def _cursor(self, root_id: str, source_uri: str) -> dict[str, Any] | None:

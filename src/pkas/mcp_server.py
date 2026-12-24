@@ -794,7 +794,8 @@ def get_customer_timeline(
 
 @mcp.tool(
     description=(
-        "在 WeFlow 聊天中检索需求、承诺、报价、进度或历史沟通。"
+        "搜索已入库微信消息。空格分隔的词需同时命中。sent_from（含）、sent_before（不含）"
+        "为 Unix 秒，is_self=true 只匹配本人发送。过滤只约束命中行，前后文仅用于理解。"
         "未指定 customer_id 时默认只检索已确认客户，并且默认不检索 restricted 聊天。"
     ),
     annotations=READ_ONLY_TOOL,
@@ -806,13 +807,24 @@ def search_customer_messages(
     limit: int = 20,
     include_restricted: bool = False,
     include_candidates: bool = False,
+    sent_from: int | None = None,
+    sent_before: int | None = None,
+    is_self: bool | None = None,
 ) -> dict[str, Any]:
+    if len(query) > 500 or any(
+        value is not None and not 0 <= value <= 253402300800
+        for value in (sent_from, sent_before)
+    ) or (sent_from is not None and sent_before is not None and sent_from >= sent_before):
+        return envelope("请检查关键词长度及起止时间（Unix 秒）", [], status="error")
     items = system().customers.search_messages(
         query,
         customer_id=customer_id,
         limit=max(1, min(limit, 100)),
         include_restricted=include_restricted,
         include_candidates=include_candidates,
+        sent_from=sent_from,
+        sent_before=sent_before,
+        is_self=is_self,
     )
     return envelope(
         f"找到 {len(items)} 条微信聊天证据",

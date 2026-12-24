@@ -11,6 +11,17 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def wechat_message_key(session_id: str, message: dict[str, Any]) -> str:
+    """Reconstruct the stable workbook key without duplicating text in a snapshot."""
+    fields = ("sender", "timestamp", "type", "content")
+    if not all(k in message for k in fields):
+        raise ValueError("增量消息缺少身份字段")
+    return json.dumps(
+        {"session_id": session_id, **{k: message[k] for k in fields}},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    )
+
+
 def _text(value: Any, default: str = "") -> str:
     if value is None:
         return default
@@ -138,9 +149,18 @@ class CustomerRepository:
             self._upsert_members(connection, conversation_id, members, now)
             imported = 0
             duplicates = 0
+            compact = payload.get("chatlab") == {
+                "generator": "PKAS Weport local text", "version": "2"
+            }
             for message in messages:
                 if not isinstance(message, dict):
                     continue
+                if compact:
+                    suffix = message.get("dedupSuffix", "")
+                    if not isinstance(suffix, str) or (suffix and not suffix.startswith("#")):
+                        raise ValueError("无效的增量消息标记")
+                    key = wechat_message_key(session_id, message)
+                    message = {**message, "dedupKey": key + suffix}
                 added = self._insert_message(
                     connection,
                     customer_id=customer_id,
@@ -689,80 +709,94 @@ class CustomerRepository:
         limit: int = 20,
         include_restricted: bool = False,
         include_candidates: bool = False,
+        sent_from: int | None = None,
+        sent_before: int | None = None,
+        is_self: bool | None = None,
     ) -> list[dict[str, Any]]:
-        query = query.strip()
-        if not query:
+        """Use indexed phrases as anchors and verify shorter terms on the same row."""
+        terms = list(dict.fromkeys(query.split()))
+        if not terms or "\x00" in query:
             return []
-        clauses = []
-        params: list[Any] = [self._fts_expression(query)]
+        if sent_from is not None and sent_before is not None and sent_from >= sent_before:
+            return []
+        filters, values = [], []
         if customer_id:
-            clauses.append("c.id = ?")
-            params.append(customer_id)
+            filters.append("c.id = ?")
+            values.append(customer_id)
         elif not include_candidates:
-            clauses.append("c.review_status = 'approved'")
+            filters.append("c.review_status = 'approved'")
         if not include_restricted:
-            clauses.append("m.privacy <> 'restricted'")
-        extra = "".join(f" AND {clause}" for clause in clauses)
-        params.append(limit)
-        try:
-            with self.database.connect() as connection:
-                rows = connection.execute(
+            filters.append("m.privacy <> 'restricted'")
+        if sent_from is not None:
+            filters.append("m.sent_at >= ?")
+            values.append(sent_from)
+        if sent_before is not None:
+            filters.append("m.sent_at < ?")
+            values.append(sent_before)
+        if is_self is not None:
+            filters.append("m.is_self = ?")
+            values.append(int(is_self))
+
+        with self.database.connect() as connection:
+            # Older installations may use the unicode61 fallback. Do not assume
+            # that a negative whole-token match excludes a substring there.
+            schema = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='customer_messages_fts'"
+            ).fetchone()
+            trigram = bool(schema and "trigram" in schema[0].lower())
+            anchors = [t for t in terms if len(t) >= 3]
+
+            def fetch(indexed: bool) -> list[sqlite3.Row]:
+                clauses = filters.copy()
+                args = values.copy()
+                if indexed:
+                    source = (
+                        "customer_messages_fts JOIN customer_messages m "
+                        "ON m.id = customer_messages_fts.message_id"
+                    )
+                    projection = (
+                        "snippet(customer_messages_fts, 4, '', '', ' … ', 42) AS snippet, "
+                        "bm25(customer_messages_fts, 0.0, 0.0, 0.0, 2.0, 5.0, 0.0) AS score"
+                    )
+                    clauses.append("customer_messages_fts MATCH ?")
+                    args.append(self._fts_expression(" ".join(anchors)))
+                    order = "score, m.sent_at DESC, m.id DESC"
+                else:
+                    source = "customer_messages m"
+                    projection = "m.content AS snippet, 0.0 AS score"
+                    order = "m.sent_at DESC, m.id DESC"
+                for term in terms:
+                    if indexed and len(term) >= 3:
+                        continue
+                    # Literal match: % and _ in a chat are not SQL wildcards.
+                    clauses.append(
+                        "(instr(lower(m.content), lower(?)) > 0 OR "
+                        "instr(lower(m.sender_name), lower(?)) > 0)"
+                    )
+                    args.extend((term, term))
+                return connection.execute(
                     f"""
                     SELECT m.id AS message_id, m.conversation_id,
                            m.platform_message_id, m.sender_name, m.is_self,
                            m.sent_at, m.message_type, m.privacy,
                            c.id AS customer_id, c.display_name AS customer_name,
                            cv.name AS conversation_name,
-                           s.source_uri, s.vault_path,
-                           snippet(customer_messages_fts, 4, '', '', ' … ', 42) AS snippet,
-                           bm25(customer_messages_fts, 0.0, 0.0, 0.0, 2.0, 5.0, 0.0) AS score
-                    FROM customer_messages_fts
-                    JOIN customer_messages m ON m.id = customer_messages_fts.message_id
+                           s.source_uri, s.vault_path, {projection}
+                    FROM {source}
                     JOIN customer_conversations cv ON cv.id = m.conversation_id
                     JOIN customers c ON c.id = cv.customer_id
                     LEFT JOIN connector_snapshots s ON s.id = m.snapshot_id
-                    WHERE customer_messages_fts MATCH ? {extra}
-                    ORDER BY score LIMIT ?
+                    WHERE {" AND ".join(clauses)}
+                    ORDER BY {order} LIMIT ?
                     """,
-                    params,
+                    [*args, limit],
                 ).fetchall()
-        except sqlite3.OperationalError:
-            rows = []
-        if rows:
-            with self.database.connect() as connection:
-                return self._attach_message_context(
-                    connection, [dict(row) for row in rows], include_restricted
-                )
 
-        clauses = ["m.content LIKE ?"]
-        fallback_params: list[Any] = [f"%{query}%"]
-        if customer_id:
-            clauses.append("c.id = ?")
-            fallback_params.append(customer_id)
-        elif not include_candidates:
-            clauses.append("c.review_status = 'approved'")
-        if not include_restricted:
-            clauses.append("m.privacy <> 'restricted'")
-        fallback_params.append(limit)
-        with self.database.connect() as connection:
-            rows = connection.execute(
-                f"""
-                SELECT m.id AS message_id, m.conversation_id,
-                       m.platform_message_id, m.sender_name, m.is_self,
-                       m.sent_at, m.message_type, m.privacy,
-                       c.id AS customer_id, c.display_name AS customer_name,
-                       cv.name AS conversation_name,
-                       s.source_uri, s.vault_path,
-                       m.content AS snippet, 0.0 AS score
-                FROM customer_messages m
-                JOIN customer_conversations cv ON cv.id = m.conversation_id
-                JOIN customers c ON c.id = cv.customer_id
-                LEFT JOIN connector_snapshots s ON s.id = m.snapshot_id
-                WHERE {" AND ".join(clauses)}
-                ORDER BY m.sent_at DESC LIMIT ?
-                """,
-                fallback_params,
-            ).fetchall()
+            # A negative trigram phrase is final. Avoid scanning every message
+            # for a non-existent long keyword. Operational errors must surface.
+            rows = fetch(True) if anchors and schema else []
+            if not rows and not (anchors and trigram):
+                rows = fetch(False)
             return self._attach_message_context(
                 connection, [dict(row) for row in rows], include_restricted
             )

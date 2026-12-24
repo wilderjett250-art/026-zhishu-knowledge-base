@@ -2709,7 +2709,9 @@ class Repository:
                 f"""
                 SELECT i.id, i.root_id, r.name AS root_name, r.connector_type,
                        i.source_uri, i.relative_path, i.byte_size, i.modified_ns,
-                       i.state, i.source_id, i.last_seen_at
+                       i.state, i.source_id,
+                       CASE WHEN r.sync_mode='catalog' AND r.last_scan_at>i.last_seen_at
+                            THEN r.last_scan_at ELSE i.last_seen_at END AS last_seen_at
                 FROM sync_items i JOIN sync_roots r ON r.id = i.root_id
                 WHERE {' AND '.join(clauses)}
                 ORDER BY i.modified_ns DESC

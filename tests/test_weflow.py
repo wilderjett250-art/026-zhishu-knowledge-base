@@ -105,6 +105,32 @@ def clone_xlsx_for_session(template: Path, session_id: str) -> Path:
     return target
 
 
+def test_xlsx_then_weport_snapshot_stays_deduplicated(knowledge_system, source_root):
+    from collections import Counter
+
+    from pkas.weport_local import _store
+
+    records, xlsx = create_xlsx_export_fixture(source_root)
+    flow = knowledge_system.weflow
+    sid = "wxid_customer_demo"
+    info = flow.inspect_export_selection(records_path=str(records), session_ids=[sid])
+    result = knowledge_system.customer_workflows.import_weflow_exports(
+        records_path=str(records), session_ids=[sid],
+        inspection_token=info["inspection_token"], privacy="restricted",
+    )
+    assert result["result"]["imported"] == 3
+    messages, _ = next(flow._iter_xlsx_pages(xlsx, flow._inspect_xlsx_layout(xlsx)))
+    for i, row in enumerate(messages):
+        row.pop("localId")
+        row["platformMessageId"] = str(9000 + i)
+    stats = Counter()
+    _store(knowledge_system, sid, "wxid_owner", messages, stats)
+    assert stats["duplicate_messages"] == 3
+    assert stats["imported_messages"] == 0
+    with knowledge_system.database.connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM customer_messages_fts").fetchone()[0] == 3
+
+
 def test_weflow_xlsx_export_discovery_import_deduplication_and_context(
     knowledge_system: KnowledgeSystem,
     source_root: Path,

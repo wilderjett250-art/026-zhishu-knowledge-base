@@ -104,6 +104,25 @@ def live(knowledge_system, monkeypatch):
     return path, rows, calls
 
 
+def test_compact_snapshot_reimport_and_same_second(knowledge_system, live, source_root):
+    _, rows, _ = live
+    text = "报价记录" * 64
+    rows[:] = [msg(NOW - 1, text, serverIdRaw=s) for s in ("1791", "1792")]
+    assert run_daily_import(knowledge_system)["imported_messages"] == 2
+    raw = knowledge_system.settings.data_root / "raw"
+    snapshot, = raw.rglob("*.json")
+    data = snapshot.read_text(encoding="utf8")
+    assert "dedupKey" not in data and data.count(text) == 2
+    target = source_root / "replay.json"
+    target.write_text(data, encoding="utf8")
+    inspection = knowledge_system.weflow.inspect_chatlab_file(str(target))
+    result = knowledge_system.weflow.import_chatlab_file(
+        path=str(target), inspection_token=inspection["inspection_token"]
+    )
+    assert (result["imported"], result["duplicates"], result["message_count"]) == (0, 2, 2)
+    assert run_daily_import(knowledge_system)["imported_messages"] == 0
+
+
 def test_local_replay_and_search(knowledge_system, live):
     path, rows, _ = live
     a = run_daily_import(knowledge_system)
@@ -123,6 +142,58 @@ def test_local_replay_and_search(knowledge_system, live):
         "never" not in p.read_text(encoding="utf8")
         for p in (knowledge_system.settings.data_root / "raw").rglob("*.json")
     )
+
+
+def test_short_terms_are_literal_and_mix_with_indexed_phrases(knowledge_system, live):
+    _, rows, _ = live
+    rows[:] = [
+        msg(NOW - 1, "毕业设计的报价 100%"),
+        msg(NOW - 2, "毕业设计不含预算"),
+        msg(NOW - 3, "其他项目的报价 A_B"),
+    ]
+    assert run_daily_import(knowledge_system)["imported_messages"] == 3
+    search = knowledge_system.customers.search_messages
+    opts = dict(include_candidates=True, include_restricted=True)
+    assert search("报价", include_candidates=True) == []
+    assert search("报价", include_restricted=True) == []
+    assert len(search("报价", **opts)) == 2
+    assert [r["sent_at"] for r in search("毕业设计 报价", **opts)] == [NOW - 1]
+    assert [r["sent_at"] for r in search("其他 报价", **opts)] == [NOW - 3]
+    assert [r["sent_at"] for r in search("%", **opts)] == [NOW - 1]
+    assert [r["sent_at"] for r in search("_", **opts)] == [NOW - 3]
+    assert search("毕业设计 报价", customer_id="unknown", **opts) == []
+    cid = search("报价", **opts)[0]["customer_id"]
+    found = search("报价", customer_id=cid, sent_from=NOW-3, sent_before=NOW-1,
+                   is_self=True, include_restricted=True)
+    assert [r["sent_at"] for r in found] == [NOW - 3]
+    assert search("毕业设计", is_self=False, **opts) == []
+    assert search("毕业设计", sent_from=NOW, sent_before=NOW-1, **opts) == []
+
+
+def test_mcp_and_http_share_time_and_direction(knowledge_system, live, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from pkas import mcp_server
+    from pkas.api import create_app
+
+    _, rows, _ = live
+    rows[:] = [msg(NOW - 1, "项目报价第二版"), msg(NOW - 2, "项目报价第一版")]
+    assert run_daily_import(knowledge_system)["imported_messages"] == 2
+    customer = knowledge_system.customers.list_customers()[0]
+    monkeypatch.setattr(mcp_server, "system", lambda: knowledge_system)
+    args = dict(query="报价", customer_id=customer["id"], sent_from=NOW - 2,
+                sent_before=NOW - 1, is_self=True, include_restricted=True)
+    with TestClient(create_app(knowledge_system.settings)) as client:
+        for direction, expected in ((True, [NOW - 2]), (False, [])):
+            args["is_self"] = direction
+            mcp = mcp_server.search_customer_messages(**args)
+            http = client.post("/api/customer-messages/search", json=args)
+            assert http.status_code == 200
+            for response in (mcp, http.json()):
+                assert [r["sent_at"] for r in response["data"]] == expected
+    assert mcp_server.search_customer_messages("报价", sent_from=NOW, sent_before=1)[
+        "status"
+    ] == "error"
 
 
 @pytest.mark.parametrize(

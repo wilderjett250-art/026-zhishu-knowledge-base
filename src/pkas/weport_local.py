@@ -13,6 +13,7 @@ from pathlib import Path
 
 import httpx
 
+from pkas.customer_repository import wechat_message_key
 from pkas.weport_inbox import IDENTIFIER, _checked_path, _local_absolute
 
 TRANSPORT = "loopback-text-v1"
@@ -106,9 +107,7 @@ def _text(row, sid, account):
         sender=sender, timestamp=row["createTime"], type="文本消息", content=text.strip()
     )
     # The old workbook importer uses this exact canonical key, including the localized type.
-    key = json.dumps(
-        {"session_id": sid, **identity}, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    )
+    key = wechat_message_key(sid, identity)
     return {**identity, "dedupKey": key, "isSend": bool(outgoing)}
 
 
@@ -202,6 +201,17 @@ def _read_window(http, sid, account, lower, upper, *, images=False, replies=Fals
     raise ValueError("Unfinished Weport session")
 
 
+def _snapshot_message(sid, message):
+    # The full key repeats the body. Only simultaneous duplicates need a suffix.
+    row = message.copy()
+    key = row.pop("dedupKey")
+    base = wechat_message_key(sid, row)
+    _require(key == base or key.startswith(base + "#"))
+    if key != base:
+        row["dedupSuffix"] = key[len(base):]
+    return row
+
+
 def _store(system, sid, account, batch, progress, *, discovered_name=None):
     repo = system.weflow.customers
     with repo.database.connect() as db:
@@ -275,7 +285,7 @@ def _store(system, sid, account, batch, progress, *, discovered_name=None):
     )
     for start in range(0, len(fresh), 500):
         payload = {
-            "chatlab": {"generator": "PKAS Weport local text", "version": "1"},
+            "chatlab": {"generator": "PKAS Weport local text", "version": "2"},
             "meta": {
                 "sessionId": sid,
                 "name": info["name"] if info else (discovered_name or "文件传输助手"),
@@ -286,7 +296,7 @@ def _store(system, sid, account, batch, progress, *, discovered_name=None):
                 "ownerId": account,
             },
             "members": [],
-            "messages": fresh[start : start + 500],
+            "messages": [_snapshot_message(sid, m) for m in fresh[start : start + 500]],
         }
         snapshot = system.weflow._store_json_snapshot(
             payload,
