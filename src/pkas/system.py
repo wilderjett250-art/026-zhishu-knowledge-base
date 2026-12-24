@@ -17,6 +17,7 @@ from pkas.embeddings import SiliconFlowEmbeddingProvider
 from pkas.import_providers import ImportProviderRegistry
 from pkas.index_outbox import IndexOutbox
 from pkas.ingest import IngestionService
+from pkas.live_files import LiveFiles
 from pkas.machine_catalog import MachineCatalog
 from pkas.personal_timeline import PersonalTimelineService
 from pkas.profile_service import CapabilityProfileService
@@ -54,7 +55,7 @@ class KnowledgeSystem:
     backup: BackupManager
     profiles: CapabilityProfileService
     readiness: CoreReadinessService
-    machine_catalog: MachineCatalog
+    machine_catalog: MachineCatalog | LiveFiles
     personal_timeline: PersonalTimelineService
     customer_semantic: CustomerSemanticIndex
 
@@ -75,7 +76,14 @@ class KnowledgeSystem:
             embedding,
         )
         reranker = SiliconFlowReranker(resolved_settings)
-        machine_catalog = MachineCatalog(resolved_settings)
+        # A clean install or migrated profile never creates the legacy full-drive DB.
+        # Keep explicitly unmigrated inventories usable until their owner opts in.
+        home = resolved_settings.data_root / "machine-catalog"
+        machine_catalog = (
+            MachineCatalog(resolved_settings)
+            if (home / "catalog.sqlite").is_file() and not (home / "live.json").exists()
+            else LiveFiles(resolved_settings)
+        )
         retrieval = RetrievalService(repository, vector_index, reranker, machine_catalog)
         ingestion = IngestionService(resolved_settings, repository)
         chat_index_settings = resolved_settings.model_copy(

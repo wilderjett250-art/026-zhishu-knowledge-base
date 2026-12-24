@@ -26,6 +26,7 @@ from pkas.catalog_scope import (
     load_auto_policy,
     policy_signature,
 )
+from pkas.compact_catalog import selected_path
 from pkas.content_taxonomy import classify, load_taxonomy
 from pkas.file_inspector import inspect_file
 from pkas.ingest import is_sensitive_path
@@ -81,7 +82,7 @@ class CatalogClassificationLedger:
         self.data_root = data_root
         self.home = data_root / "catalog-classification"
         self.path = self.home / "ledger.sqlite"
-        self.catalog_path = data_root / "machine-catalog" / "catalog.sqlite"
+        self.catalog_path = selected_path(data_root)
         self.home.mkdir(parents=True, exist_ok=True)
         self._scope_thread: threading.Thread | None = None
         self._scope_error: str | None = None
@@ -357,6 +358,7 @@ class CatalogClassificationLedger:
                     active = (
                         int(cached["catalog_files"])
                         if cached.get("job_id") == job_id
+                        and self.catalog_path.name != "selected.sqlite"
                         else int(
                             db.execute(
                                 "SELECT COUNT(*) FROM catalog.files WHERE state='active'"
@@ -465,6 +467,8 @@ class CatalogClassificationLedger:
                     self._detach_catalog(db)
 
     def schedule_auto_scope_refresh(self) -> None:
+        if not self.catalog_path.is_file():
+            return
         if self._scope_error or self.auto_scope_ready() or (
             self._scope_thread is not None and self._scope_thread.is_alive()
         ):
@@ -496,6 +500,9 @@ class CatalogClassificationLedger:
         self.schedule_auto_scope_refresh()
 
     def progress(self) -> dict[str, Any]:
+        if not self.catalog_path.is_file():
+            return {"scope_state": "unselected", "catalog_active": 0, "inspected": 0,
+                    "coverage_policy": "按已选资料统计，不需要建立全盘目录。"}
         with self.connect() as db:
             self._attach_catalog(db)
             try:
@@ -503,6 +510,12 @@ class CatalogClassificationLedger:
                     "SELECT id FROM catalog.jobs ORDER BY started_at DESC LIMIT 1"
                 ).fetchone()
                 latest_id = str(latest["id"]) if latest else ""
+                retained = None
+                if self.catalog_path.name == "selected.sqlite":
+                    retained = int(db.execute(
+                        "SELECT coalesce(sum(files_seen),0) FROM catalog.scopes WHERE job_id=?",
+                        (latest_id,),
+                    ).fetchone()[0])
                 scope = db.execute(
                     "SELECT * FROM auto_scope_meta WHERE id=1"
                 ).fetchone()
@@ -533,6 +546,8 @@ class CatalogClassificationLedger:
             if fresh and scope
             else int(cached.get("catalog_files", 0))
         )
+        if retained is not None:
+            active = retained
         candidates = int(scope["candidate_total"]) if fresh and scope else 0
         local_candidate_l0 = int(candidate_states.get("local_l0", 0))
         local_skipped = max(0, active - candidates) + local_candidate_l0 if fresh else 0

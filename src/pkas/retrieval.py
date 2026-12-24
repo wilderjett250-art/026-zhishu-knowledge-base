@@ -188,6 +188,7 @@ class RetrievalService:
         self,
         query: str,
         *,
+        warnings: list[str],
         domain: str | None,
         workspace_path: str | None,
         candidate_limit: int,
@@ -205,7 +206,14 @@ class RetrievalService:
             include_task_records=include_task_records,
         )
         if domain is None and workspace_path is None and self.machine_catalog is not None:
-            lexical.extend(self.machine_catalog.search(query, candidate_limit))
+            locate = getattr(self.machine_catalog, "locate", None)
+            if locate is None:
+                lexical.extend(self.machine_catalog.search(query, candidate_limit))
+            else:
+                paths, note = locate(query, candidate_limit, explicit=False)
+                lexical.extend(paths)
+                if note:
+                    warnings.append(note)
         return lexical
 
     @staticmethod
@@ -239,6 +247,8 @@ class RetrievalService:
         query: str,
         candidates: list[dict[str, Any]],
     ) -> tuple[list[dict[str, Any]], RerankStatus, str | None, int, int]:
+        if any(item.get("provider") == "everything" for item in candidates):
+            return candidates, "disabled", "实时文件路径仅在本机排序。", 0, 0
         if any(item.get("privacy") == "restricted" for item in candidates):
             return (
                 candidates,
@@ -459,6 +469,7 @@ class RetrievalService:
                 lexical_future = pool.submit(
                     self._search_lexical,
                     query,
+                    warnings=warnings,
                     domain=domain,
                     workspace_path=workspace_path,
                     candidate_limit=candidate_limit,
@@ -487,6 +498,7 @@ class RetrievalService:
             if retrieval_mode in {"a", "ab"}:
                 lexical = self._search_lexical(
                     query,
+                    warnings=warnings,
                     domain=domain,
                     workspace_path=workspace_path,
                     candidate_limit=candidate_limit,

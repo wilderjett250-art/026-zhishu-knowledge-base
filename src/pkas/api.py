@@ -26,6 +26,7 @@ from pkas.client_config import (
     ClientConfigError,
     ClientConfigTransactionService,
 )
+from pkas.compact_catalog import selected_path
 from pkas.config import Settings, get_settings
 from pkas.content_taxonomy import (
     TaxonomyRestore,
@@ -59,6 +60,7 @@ from pkas.intake import (
     IntakeRequest,
     IntakeService,
 )
+from pkas.live_files import LiveFiles, approved
 from pkas.machine_catalog import MachineCatalogConflict, MachineCatalogStart, eligible_scopes
 from pkas.mcp_inspector import McpInspectorConflict, McpInspectorError, McpInspectorService
 from pkas.processing_profiles import (
@@ -1294,11 +1296,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/foundation/auto-sources", response_model=Envelope)
     def foundation_auto_sources(request: Request) -> Envelope:
         scopes = eligible_scopes()
+        service = system_from(request).machine_catalog
+        live = isinstance(service, LiveFiles)
+        if live and service.config.exists():
+            try:
+                paths = {str(p) for p in approved(service.settings)}
+                scopes = [s for s in scopes if s["path"] in paths]
+            except (OSError, ValueError):
+                scopes = []
         return success(
             "已准备自动资料范围；尚未开始扫描",
             {
                 "scopes": scopes,
+                "lookup_mode": "live" if live else "legacy",
                 "policy": (
+                    "Everything 仅定位文件名和路径，不读取正文。离线磁盘不参与本次查询。"
+                    if live else
                     "C盘只处理用户常用目录；其他本地固定盘按根目录建立A库索引；"
                     "系统目录、缓存、依赖、构建产物和敏感路径自动排除。"
                 ),
@@ -1312,6 +1325,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def machine_catalog_status(request: Request) -> Envelope:
         service = system_from(request).machine_catalog
         data = service.latest()
+        if isinstance(service, LiveFiles):
+            if not data:
+                return success("尚未启用文件定位", {"mode": "live", "state": "not_started"})
+            return success(data["message"], data)
         if data is None:
             return warning("尚未建立全机A库索引", {"state": "not_started"})
         return success("已读取全机A库索引状态", data)
@@ -1322,6 +1339,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             data = system_from(request).machine_catalog.start(confirmed=payload.confirmed)
         except (OSError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from exc
+        if data.get("mode") == "live":
+            return success(data["message"], data)
         return success("全机A库索引已在后台启动；退出知枢会安全暂停", data)
 
     @app.post("/api/foundation/machine-catalog/{job_id}/resume", response_model=Envelope)
@@ -1350,7 +1369,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         query: str = Query(min_length=1, max_length=500),
         limit: int = Query(default=50, ge=1, le=200),
     ) -> Envelope:
-        data = system_from(request).machine_catalog.search(query, limit)
+        service = system_from(request).machine_catalog
+        if isinstance(service, LiveFiles):
+            data, note = service.locate(query, limit)
+            return warning(note, data) if note else success(f"实时定位到 {len(data)} 个文件", data)
+        data = service.search(query, limit)
         return success(f"A库找到 {len(data)} 个文件", data)
 
     @app.post("/api/foundation/search", response_model=Envelope)
@@ -1401,7 +1424,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             data = FoundationService(
                 settings.database_path,
-                settings.data_root / "machine-catalog" / "catalog.sqlite",
+                selected_path(settings.data_root),
             ).included_files(drive=drive, limit=limit, offset=offset)
         except sqlite3.Error as exc:
             raise HTTPException(503, foundation_read_problem("已纳入资料清单", exc)) from exc

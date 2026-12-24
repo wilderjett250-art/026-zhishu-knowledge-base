@@ -87,7 +87,7 @@ export default function AutomatedIntake({ onNext, onLedger }: { onNext?: () => v
       .catch(() => undefined);
   }, [preflight?.running]);
   useEffect(() => {
-    if (catalog?.state !== "running" && coverage?.scope_state !== "building" && !preflight?.running) return;
+    if (catalog?.state !== "running" && !(catalog?.mode === "live" && catalog?.state === "warning") && coverage?.scope_state !== "building" && !preflight?.running) return;
     const timer = window.setInterval(() => {
       Promise.all([
         api<Data>("/api/foundation/machine-catalog"),
@@ -100,10 +100,11 @@ export default function AutomatedIntake({ onNext, onLedger }: { onNext?: () => v
       }).catch(() => undefined);
     }, 4000);
     return () => window.clearInterval(timer);
-  }, [catalog?.state, coverage?.scope_state, preflight?.running]);
+  }, [catalog?.state, catalog?.mode, coverage?.scope_state, preflight?.running]);
 
   const current = profileData?.current;
   const scopes: Data[] = sourceData?.scopes ?? [];
+  const live = sourceData?.lookup_mode === "live" || catalog?.mode === "live";
   const state = String(catalog?.state ?? "not_started");
   const stateLabel: Record<string, string> = {
     not_started: "尚未建立资料地图",
@@ -206,7 +207,7 @@ export default function AutomatedIntake({ onNext, onLedger }: { onNext?: () => v
   return <section className="foundation-panel automated-intake-panel">
     <header className="intake-page-head">
       <div><small>资料整理方案</small><h2>决定哪些资料值得被读懂</h2><p>这里先配置“范围”和“处理深度”。建立资料地图只登记文件信息；真实 AI 整理要到下一步显示范围、模型和确认后才会执行。</p></div>
-      <span className={`catalog-state ${state}`}>{stateLabel[state] ?? state}</span>
+      <span className={`catalog-state ${state}`}>{live ? catalog?.ready ? "实时定位已就绪" : state === "not_started" ? "尚未启用" : "定位待就绪" : stateLabel[state] ?? state}</span>
     </header>
 
     <section className="intake-simple-guide">
@@ -240,12 +241,12 @@ export default function AutomatedIntake({ onNext, onLedger }: { onNext?: () => v
 
     <section className="automated-source-card redesigned">
       <div className="automated-section-heading"><div><small>自动范围</small><strong>系统会先整理这些位置</strong><p>{sourceData?.policy ?? "C盘保守处理；其他固定盘建立资料地图；系统、缓存和敏感目录自动排除。"}</p></div><b>{scopes.length} 个范围</b></div>
-      <div className="scope-visual-grid">{scopes.map((item: Data) => <article key={item.path}><i>{item.kind === "fixed_data_drive" ? "盘" : "夹"}</i><strong>{item.path}</strong><span>{item.kind === "fixed_data_drive" ? "建立目录索引" : "常用资料夹"}</span></article>)}</div>
+      <div className="scope-visual-grid">{scopes.map((item: Data) => <article key={item.path}><i>{item.kind === "fixed_data_drive" ? "盘" : "夹"}</i><strong>{item.path}</strong><span>{item.kind === "fixed_data_drive" ? live ? "文件定位" : "建立目录索引" : "常用资料夹"}</span></article>)}</div>
       <footer><span>想只整理某个项目、移动盘或特定文件夹？</span><button type="button" onClick={openManualRange}>前往“资料导入”手动选择</button></footer>
       <details><summary>查看完整自动范围</summary><p>{scopeText || "正在读取自动范围…"}</p></details>
     </section>
 
-    {coverage && <section className="intake-progress-board" aria-label="资料整理进度">
+    {!live && coverage && <section className="intake-progress-board" aria-label="资料整理进度">
       <header><div><small>当前进度</small><h3>资料地图、内容理解、知识库，分别看</h3><p>这三个数字不是一回事：文件地图可覆盖全部文件；AI 只看需要理解的内容；进入知识库需要另行确认。</p></div><span>不会自动深读全盘</span></header>
       {coverage.scope_state === "building" ? <p role="status">正在按当前方案计算需要轻读的文件范围。A库目录索引不会被当作已理解内容。</p> : coverage.scope_state === "error" ? <p role="alert">候选范围计算失败（{coverage.scope_error}）。已保留之前的台账。<button type="button" disabled={busy} onClick={() => { setBusy(true); void post<Data>("/api/foundation/summary-jobs/catalog-progress/retry", {}).then(result => setCoverage(result.data)).catch(exception => setError(messageFrom(exception, "重新计算失败"))).finally(() => setBusy(false)); }}>重新计算</button></p> : <div className="intake-progress-grid">
         <ProgressRing label="文件处置结论" value={Number(coverage.decision_coverage_percent ?? 0)} detail="按规则保留L0 + AI已完成；L0不代表已读正文。" />
@@ -262,12 +263,23 @@ export default function AutomatedIntake({ onNext, onLedger }: { onNext?: () => v
 
     <section className="intake-ai-guidance"><div><small>AI 整理助手</small><h3>想让 AI 帮你决定下一批？</h3><p>这里不会放一个没有实际能力的聊天框。点击后会进入真实的 AI 整理工作台：在那里选择范围、模型和是否允许处理，再生成分类和摘要预览。</p></div><button type="button" onClick={onNext}>打开 AI 整理工作台</button></section>
 
+    {live ? <section className="automated-next-step">
+      <div><strong>{catalog?.message ?? "按文件名实时定位"}</strong>
+        <span>只维护文件位置，不生成全盘目录副本或 AI 摘要。正文和向量仍按资料授权更新。</span>
+        {coverage?.scope_state === "ready" && <span>已保留 {Number(coverage.catalog_active).toLocaleString()} 条分类路径，非全盘文件总数。</span>}
+      </div>
+      <button type="button" disabled={busy || !scopes.length} onClick={() => void (profileData?.first_run_required ? startRecommendedFirstRun() : startAutomaticCatalog())}>
+        {busy ? "正在连接…" : catalog?.ready ? "检查连接" : profileData?.first_run_required ? "启用定位 · 推荐方案" : "启用实时定位"}
+      </button>
+      <button type="button" onClick={openManualRange}>选择资料入库</button>
+    </section> : <>
     <div className="automated-actions">
       {profileData?.first_run_required ? <button className="primary" disabled={busy || state === "running" || !sourceData || scopes.length === 0} onClick={() => void startRecommendedFirstRun()}>{busy ? "正在准备…" : "一键建立资料地图 · 推荐方案"}</button> : <button className="primary" disabled={busy || state === "running" || !current} onClick={() => void startAutomaticCatalog()}>{state === "not_started" ? "建立本机资料地图" : state === "paused" || state === "warning" ? "继续未完成索引" : state === "completed" ? "重新核对资料地图" : "建立本机资料地图"}</button>}
       <span>{profileData?.first_run_required ? "会保存“工作提效型”，并只建立上方范围的目录索引。" : "原文件留在原处；先更新文件地图，再按当前方案处理重要内容。"}</span>
     </div>
     {catalog && <div className="automated-progress"><strong>{catalog.message ?? stateLabel[state]}</strong><span>已发现 {Number(catalog.catalog_files ?? catalog.files_seen ?? 0).toLocaleString()} 个文件 · 已处理目录 {Number(catalog.directories_seen ?? 0).toLocaleString()} 个 · 已排除 {Number(catalog.excluded ?? 0).toLocaleString()} 个</span></div>}
     {["completed", "warning"].includes(state) && <div className="automated-next-step"><div><strong>{state === "completed" ? "资料地图已建立，下一步让 AI 分批理解" : "已有资料地图可用，少量范围仍可复查"}</strong><span>进入 AI 整理页后，系统会先显示候选范围和成本边界，再允许开始实际处理。</span></div><button type="button" disabled={!onNext} onClick={onNext}>继续到 AI 整理 <span aria-hidden="true">→</span></button></div>}
+    </>}
     {error && <p className="intake-error" role="alert">{error}</p>}
   </section>;
 }
