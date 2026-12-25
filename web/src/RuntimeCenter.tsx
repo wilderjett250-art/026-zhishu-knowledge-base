@@ -16,7 +16,7 @@ type State = {
   services: Service[];
   usage: {
     days: number; calls: number | null; success_rate: number | null; operations: Operation[];
-    failure_count?: number; failure_details?: FailureDetail[]; failure_detail_coverage?: string; coverage: string;
+    failure_count?: number; warning_count?: number; unexplained_failures?: number; failure_details?: FailureDetail[]; failure_detail_coverage?: string; coverage: string;
   };
   queues: Record<string, Record<string, number>>;
   thread_journal: ThreadJournal;
@@ -43,12 +43,17 @@ const apiOperationLabels: Record<string, string> = {
 };
 const mcpOperationLabels: Record<string, string> = {
   search_knowledge: "知识库检索",
+  read_document: "文档回读", search_solutions: "方案检索", search_experience: "经验检索",
+  search_source_catalog: "目录检索", search_ui_assets: "素材检索", search_customer_messages: "微信检索",
+  list_sync_roots: "同步范围", scan_sync_root: "资料源扫描", locate_local_files: "本机文件定位",
+  get_solution_detail: "方案详情", propose_experience: "经验待审", propose_solution: "方案待审",
+  list_weflow_customers: "微信会话列表", get_customer_timeline: "会话时间线",
   get_knowledge_status: "知识库状态读取",
   list_sources: "资料来源读取",
 };
 
 function operationLabel(channel: string, operation: string) {
-  if (channel === "mcp") return mcpOperationLabels[operation] ?? "知识库工具调用";
+  if (channel === "mcp") return mcpOperationLabels[operation] ?? operation;
   if (apiOperationLabels[operation]) return apiOperationLabels[operation];
   if (operation.includes("/mcp/") && operation.endsWith("/probe")) return "MCP 连通性检查";
   if (operation.startsWith("/api/capabilities/")) return "功能管理操作";
@@ -92,7 +97,7 @@ function scheduledRunLabel(run: RunReceipt | null | undefined) {
 
 function weflowRunLabel(run: RunReceipt | null | undefined) {
   if (!run) return "未运行";
-  if (run.issues.some(item => item.code.startsWith("weflow_") || item.code.startsWith("worker_") || item.code.startsWith("sync_"))) return "需检查";
+  if (run.issues.some(item => item.code.startsWith("weflow_") || item.code.startsWith("weport_") || item.code.startsWith("worker_") || item.code.startsWith("sync_"))) return "需检查";
   if (!run.counts.weflow_enabled) return "未启用";
   if (run.counts.weflow_export_failed || run.counts.weflow_failed_sessions || run.counts.weflow_import_failed) return "需检查";
   if (run.counts.weflow_imported_messages) return `新增 ${run.counts.weflow_imported_messages} 条`;
@@ -209,6 +214,7 @@ export default function RuntimeCenter() {
   const failed = total(vectorQueue, ["failed"]);
   const backgroundPending = total(backgroundQueue, ["pending", "processing", "failed"]);
   const usageFailureCount = data?.usage.failure_count ?? data?.usage.operations.reduce((sum, item) => sum + item.failures, 0) ?? 0;
+  const warningCount = data?.usage.warning_count ?? data?.usage.operations.reduce((sum,item) => sum + item.warnings, 0) ?? 0;
   const usageFailureDetails = data?.usage.failure_details ?? [];
   const latestSync = serviceState?.sync_diagnostics?.sync?.latest;
   const latestScheduled = serviceState?.sync_diagnostics?.["scheduled-sync"]?.latest;
@@ -315,6 +321,7 @@ export default function RuntimeCenter() {
               <p className="runtime-footnote">后台处理：{formatSyncDuration(latestScheduled.counts.worker_total_ms)}。包含准备、聊天入库及资料刷新，不含前面的导出等待；这几项不要相加。</p>
             </> : <p className="runtime-footnote">这条旧回执没有记录分阶段耗时；升级后下一轮同步会显示，不推算历史用时。</p>}
           </div>}
+          {!!latestScheduled?.counts.reused_roots && <p className="runtime-footnote">本轮复用 {latestScheduled.counts.reused_roots} 个已完成目录，仅重试未完成或已变更的范围。</p>}
           <p className="runtime-footnote">资料源最近回执：{formatRecordedTime(latestSync?.recorded_at ?? null)}；定时任务最近回执：{formatRecordedTime(latestScheduled?.recorded_at ?? null)}。成功回执不代表新增文件都完成 AI 分类。</p>
           {recentSyncIssues.length > 0 && <details><summary>查看同步异常与处理建议</summary><div className="runtime-failure-list">{recentSyncIssues.map((item, index) => <article key={`${item.recorded_at}:${index}`}><div><strong>{item.root_id ? (data?.sync_root_names?.[item.root_id] ?? "本机资料源") : (item.stage ?? "后台增量处理")}</strong><span>{formatRecordedTime(item.recorded_at)} · {item.code}{item.error_type ? ` · ${item.error_type}` : ""}</span></div><p>{item.action}</p><b>{item.count} 项</b></article>)}</div></details>}
         </section>
@@ -322,13 +329,21 @@ export default function RuntimeCenter() {
       {data && <>
         <section className="runtime-usage">
           <header><div><small>最近 {data.usage.days ?? 7} 天</small><h2>使用情况</h2></div><p>这里只表示系统调用是否成功，不代表回答一定准确。</p></header>
-          <div className="runtime-metrics"><article><strong>{data.usage.calls ?? "—"}</strong><span>已观测调用</span></article><article><strong>{data.usage.success_rate === null ? "—" : `${(data.usage.success_rate * 100).toFixed(1)}%`}</strong><span>技术调用成功</span></article><article><strong>{data.usage.operations.length}</strong><span>使用过的功能</span></article><article className={usageFailureCount ? "attention" : ""}><strong>{usageFailureCount}</strong><span>需要说明的失败</span></article></div>
+          <div className="runtime-metrics">
+            <article><strong>{data.usage.calls ?? "—"}</strong><span>已观测调用</span></article>
+            <article><strong>{data.usage.success_rate === null ? "—" : `${(data.usage.success_rate * 100).toFixed(1)}%`}</strong><span>无告警成功率</span></article>
+            <article className={warningCount ? "attention" : ""}><strong>{data.usage.calls == null ? "—" : warningCount}</strong><span>告警</span></article>
+            <article className={usageFailureCount ? "attention" : ""}><strong>{data.usage.calls == null ? "—" : usageFailureCount}</strong><span>失败</span></article>
+          </div>
           {usageFailureCount > 0 && <section className="runtime-failure-summary" aria-label="最近失败原因">
-            <header><div><small>失败说明</small><h3>这 {usageFailureCount} 次调用为什么没有完成？</h3><p>这里只保存固定的失败类别，不保存你的问题、文件路径、聊天内容或异常原文。</p></div><span>{usageFailureDetails.length ? "已记录原因" : "历史记录"}</span></header>
+            <header><div><small>失败说明</small><h3>失败原因 · {usageFailureCount} 次</h3>
+              <p>只记录失败类别，不保存请求或异常原文。</p></div>
+              <span>{data.usage.unexplained_failures ? `${data.usage.unexplained_failures} 次缺少明细` : usageFailureDetails.length ? "已记录原因" : "历史记录"}</span>
+            </header>
             {usageFailureDetails.length ? <div className="runtime-failure-list">{usageFailureDetails.slice(0, 5).map((item) => <article key={`${item.channel}:${item.operation}:${item.reason}`}><div><strong>{operationLabel(item.channel, item.operation)}</strong><span>{channelLabel(item.channel)} · 最近 {formatRecordedTime(item.last_seen_at)}</span></div><p>{item.reason}</p><b>{item.calls} 次</b></article>)}</div> : <div className="runtime-failure-legacy"><strong>这些是旧版汇总记录</strong><p>{data.usage.failure_detail_coverage ?? "旧记录尚未保存原因；新的失败会自动按安全类别归纳。"}</p></div>}
             <details><summary>查看完整失败明细</summary>{usageFailureDetails.length ? <table><thead><tr><th>功能</th><th>记录来源</th><th>原因</th><th>次数</th><th>最近一次</th></tr></thead><tbody>{usageFailureDetails.map((item) => <tr key={`${item.channel}:${item.operation}:${item.reason}:all`}><td>{operationLabel(item.channel, item.operation)}</td><td>{channelLabel(item.channel)}</td><td>{item.reason}</td><td>{item.calls}</td><td>{formatRecordedTime(item.last_seen_at)}</td></tr>)}</tbody></table> : <p>没有可追溯的历史原因；从本次升级后的新失败开始记录。</p>}</details>
           </section>}
-          <details><summary>查看调用明细</summary>{data.usage.operations.length ? <table><thead><tr><th>功能</th><th>次数</th><th>失败</th><th>平均耗时</th></tr></thead><tbody>{data.usage.operations.map((item) => <tr key={item.channel + item.operation}><td>{operationLabel(item.channel, item.operation)}<small>{channelLabel(item.channel)}</small></td><td>{item.calls}</td><td>{item.failures}</td><td>{item.average_ms} ms</td></tr>)}</tbody></table> : <p>还没有可显示的使用记录。</p>}<p className="runtime-footnote">{data.usage.coverage}</p></details>
+          <details><summary>查看调用明细（{data.usage.operations.length} 项功能）</summary>{data.usage.operations.length ? <table><thead><tr><th>功能</th><th>次数</th><th>告警</th><th>失败</th><th>平均耗时</th></tr></thead><tbody>{data.usage.operations.map((item) => <tr key={item.channel + item.operation}><td>{operationLabel(item.channel, item.operation)}<small>{channelLabel(item.channel)}</small></td><td>{item.calls}</td><td>{item.warnings}</td><td>{item.failures}</td><td>{item.average_ms} ms</td></tr>)}</tbody></table> : <p>还没有可显示的使用记录。</p>}<p className="runtime-footnote">{data.usage.coverage}</p></details>
         </section>
         <details className="runtime-advanced"><summary>技术详情与历史任务</summary>
           <div className="runtime-service-list">{data.services.map((service) => <article key={service.id}><div><strong>{service.name}</strong><span>{serviceLabels[service.status] ?? service.status}</span></div><p>{service.detail}</p></article>)}</div>

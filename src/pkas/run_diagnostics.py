@@ -12,7 +12,7 @@ MAX_COUNTER = 2**53 - 1  # Values remain exact in the desktop's JavaScript UI.
 COUNTER_NAMES = frozenset({
     "weflow_duplicates", "chat_vectors", "changed", "doc_vectors", "doc_pending",
     "weport_ready", "qdrant_ready", "sync_ok", "mcp_enabled", "checked", "last_message",
-    "last_sync", "recovered", "messages", "due", "triggered",
+    "last_sync", "recovered", "messages", "due", "triggered", "reused_roots",
     "full_sync_due", "selected_roots", "disabled_roots", "weflow_enabled", "weport_inbox_enabled",
     "weflow_export_skipped", "weflow_candidate_sessions", "weflow_imported_messages",
     "weflow_import_low_disk", "weflow_import_failed", "failed_roots", "warning_roots",
@@ -31,6 +31,9 @@ ACTION = {
     "mcp_disabled": "核对 Codex 个人知识库 MCP 配置，变更后需重新加载客户端。",
     "continuity_failed": "核对自动恢复配置、权限和本机数据目录。",
     "root_failed": "检查该资料源是否仍存在且有读取权限，再手动重试；不要扩大扫描范围。",
+    "root_missing": "资料源或子目录已移动、脱机或不可见。确认原目录后重试，旧索引已保留。",
+    "root_denied": "当前账户无法读取目录。请核对该资料源访问权限，不要扩大扫描范围。",
+    "root_long_path": "目录或文件名过长。请检查路径长度和文件系统限制，再重试。",
     "root_partial": "在资料来源台账筛选失败项，按文件原因修复权限或解析后重试。",
     "classification_retry": "文件可能正在写入或暂不可读；保持待复查，稳定后重新同步。",
     "index_outbox": "检查语义服务和待处理队列；全文检索不受此项直接影响。",

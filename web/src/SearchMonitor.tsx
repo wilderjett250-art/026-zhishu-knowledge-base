@@ -8,6 +8,8 @@ type Report = { tools: Row[]; history: Run[]; signals: { rules: boolean | null; 
   assets: boolean | null; last_skill?: string; unavailable?: boolean }; version: string };
 const names: Record<string,string> = {search_knowledge: "文档与会话",search_experience: "开发经验",search_solutions: "优秀方案",search_ui_assets: "UI 素材"};
 const instructions: Record<string,[string,string]> = {
+  trace:["来源回读","检查文档编号和原文关联"], fallback:["全文回退","检查语义不可用时的全文检索"],
+  catalog:["目录增量","检查文件变更识别和目录边界"], chat:["消息去重与隔离","检查重复入库和访问范围"],
   files: ["文档全文","核对全文索引和文档来源编号"],
   experience: ["经验审核","检查草稿隔离与收录状态"], solution:["方案查询","检查方案索引与版本"],
   assets:["素材校验","检查清单格式和文件校验值"], visibility:["受限隔离","暂停共享，检查受限过滤规则"],
@@ -84,7 +86,11 @@ export default function SearchMonitor(){
     {s&&<div className="sm-signals"><span>规则文件 · {flag(s.rules)}</span><span>检索 Skill · {flag(s.skill)}</span><span>素材清单 · {flag(s.assets)}</span><span>最近加载 Skill · {stamp(s.last_skill)}</span></div>}
     {s?.unavailable&&<p className="sm-bad">部分配置不可读，请检查本机来源配置。</p>}
     {report&&<>
-      <div className="sm-summary"><b>{calls.toLocaleString()}</b> 次检索 <span className={issues?"sm-warn":""}>{issues} 次告警或失败</span></div>
+      <div className="sm-summary"><b>{calls.toLocaleString()}</b> 次检索
+        <span>空结果 {rows.reduce((n,r)=>n+r.empty,0)}</span>
+        <span className={rows.some(r=>r.warning)?"sm-warn":""}>告警 {rows.reduce((n,r)=>n+r.warning,0)}</span>
+        <span className={rows.some(r=>r.error)?"sm-bad":""}>失败 {rows.reduce((n,r)=>n+r.error,0)}</span>
+      </div>
       <div className="sm-scroll"><table aria-label="检索结果分布"><thead><tr>{["检索工具","有结果","空结果","告警","失败","平均耗时","上次调用"].map(h=><th key={h}>{h}</th>)}</tr></thead>
       <tbody>{rows.map(r=><tr key={r.name}><td>{names[r.name]}</td><td className="sm-ok">{r.found}</td><td>{r.empty}</td><td className={r.warning?"sm-warn":""}>{r.warning}</td><td className={r.error?"sm-bad":""}>{r.error}</td><td>{count(r)?Math.round(r.ms/count(r))+" ms":"—"}</td><td>{stamp(r.seen)}</td></tr>)}</tbody></table></div>
       <p>{calls?"按调用状态互斥计数，告警可能带有结果。":"本周期未观测到新版工具调用。"}有结果不代表答案正确。规则与 Skill 可见不代表每次都执行。</p>
@@ -94,7 +100,7 @@ export default function SearchMonitor(){
     </details>}
     <div className="sm-tests" aria-live="polite">
       {testing?<div role="status">正在隔离目录验证检索与权限…<i /></div>:runs[0]?<Result run={runs[0]}/>:report?"尚未运行自检":null}
-      <p>自检使用模拟资料，不访问个人内容或外部模型，不计入调用量。最近 10 次记录保存在本机。</p>
+      <p>仅用模拟资料检查本地功能，不连接微信或外部模型，不计入调用量。保留最近 10 次记录。</p>
       {runs.length>1&&<details><summary>查看此前 {runs.length-1} 次自检</summary>{runs.slice(1).map(r=><Result key={r.at} run={r}/>)}</details>}
     </div>
   </section>;

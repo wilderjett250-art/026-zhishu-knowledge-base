@@ -101,15 +101,21 @@ class UsageMetrics:
                 "calls": 0,
                 "success_rate": None,
                 "operations": [],
+                "warning_count": 0,
+                "failure_count": 0,
+                "unexplained_failures": 0,
                 "coverage": "仅接入后的本系统API与已埋点MCP工具，不代表其他客户端Skill使用率",
             }
         with self._connect() as connection:
+            # Count and explain the same snapshot, even under concurrent calls.
+            connection.execute("BEGIN")
+            cutoff = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%dT%H")
             rows = connection.execute(
                 """SELECT channel,operation,
                 SUM(calls),SUM(CASE WHEN outcome='success' THEN calls ELSE 0 END),
                 SUM(CASE WHEN outcome='warning' THEN calls ELSE 0 END),SUM(duration_ms)
                 FROM usage WHERE hour>=? GROUP BY channel,operation""",
-                ((datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%dT%H"),),
+                (cutoff,),
             ).fetchall()
             failure_rows = connection.execute(
                 """SELECT channel,operation,reason,SUM(calls),MAX(last_seen_at)
@@ -117,7 +123,7 @@ class UsageMetrics:
                 GROUP BY channel,operation,reason
                 ORDER BY SUM(calls) DESC,MAX(last_seen_at) DESC
                 LIMIT 20""",
-                ((datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%dT%H"),),
+                (cutoff,),
             ).fetchall()
         operations = [
             {
@@ -133,17 +139,21 @@ class UsageMetrics:
         ]
         total = sum(r[2] for r in rows)
         failure_count = sum(item["failures"] for item in operations)
+        known = sum(row[3] for row in failure_rows if self._safe_failure_reason(row[2]) == row[2]
+                    and not row[2].startswith("未记录"))
         return {
             "days": 7,
             "calls": total,
             "success_rate": sum(r[3] for r in rows) / total if total else None,
             "operations": operations,
             "failure_count": failure_count,
+            "warning_count": sum(item["warnings"] for item in operations),
+            "unexplained_failures": max(0, failure_count - known),
             "failure_details": [
                 {
                     "channel": row[0],
                     "operation": row[1],
-                    "reason": row[2],
+                    "reason": self._safe_failure_reason(row[2]),
                     "calls": row[3],
                     "last_seen_at": row[4],
                 }

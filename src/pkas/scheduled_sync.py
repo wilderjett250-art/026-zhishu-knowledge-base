@@ -18,13 +18,16 @@ SyncRunner = Callable[[KnowledgeSystem], dict[str, Any]]
 MIN_FREE_BYTES_FOR_SYNC = 2 * 1024 * 1024 * 1024
 
 
-def run_registered_local_sync(knowledge_system: KnowledgeSystem) -> dict[str, Any]:
+def run_registered_local_sync(
+    knowledge_system: KnowledgeSystem, *, completed_scans: dict[str, str] | None = None
+) -> dict[str, Any]:
     """Refresh only authorized local roots; do not start cloud vector work."""
     return run_sync(
         knowledge_system,
         local_only=True,
         process_outbox=False,
         minimum_free_bytes=MIN_FREE_BYTES_FOR_SYNC,
+        completed_scans=completed_scans,
     )
 
 
@@ -72,6 +75,32 @@ def _save_state(knowledge_system: KnowledgeSystem, state: dict[str, Any]) -> Pat
     return path
 
 
+def _resume_local(system, state, now_ms, boot):
+    """Reuse only unchanged, successful roots of this incomplete local batch."""
+    previous = state.pop("retry", None)
+    started = now_ms
+    completed = {}
+    if (
+        isinstance(previous, dict) and boot > 0 and previous.get("boot") == boot
+        and isinstance(previous.get("started"), int)
+        and 0 <= now_ms - previous["started"] < 60 * 60 * 1000
+        and isinstance(previous.get("roots"), dict)
+    ):
+        started, completed = previous["started"], previous["roots"]
+    result = run_registered_local_sync(system, completed_scans=completed)
+    if result["status"] != "completed" and boot > 0:
+        for row in result["results"]:
+            uid = row["root_id"]
+            completed.pop(uid, None)
+            if row["status"] == "completed":
+                current = system.sync.get_root(uid)
+                if current and current["last_scan_at"] == current["updated_at"]:
+                    completed[uid] = current["last_scan_at"]
+        if completed:
+            state["retry"] = {"started": started, "boot": boot, "roots": completed}
+    return result
+
+
 def run_scheduled_sync(
     knowledge_system: KnowledgeSystem,
     *,
@@ -104,7 +133,10 @@ def run_scheduled_sync(
     timings_ms = {"weflow_import": max(0, (time.perf_counter_ns() - phase_started) // 1_000_000)}
     phase_started = time.perf_counter_ns()
     try:
-        full_result = full_sync_runner(knowledge_system) if full_sync_due else None
+        if full_sync_due and full_sync_runner is run_registered_local_sync:
+            full_result = _resume_local(knowledge_system, state, current_ms, current_boot)
+        else:
+            full_result = full_sync_runner(knowledge_system) if full_sync_due else None
     except Exception as exc:
         full_result = {"status": "failed", "error_type": type(exc).__name__}
     if full_sync_due:
@@ -136,6 +168,7 @@ def run_scheduled_sync(
     # The local-root watermark is independent of WeFlow's own export/import
     # watermark. A WeFlow failure must not repeat an already finished disk scan.
     if full_result is not None and full_status == "completed":
+        state.pop("retry", None)
         completion_ms = _now_ms() if now_ms is None else current_ms
         state["last_success_at_ms"] = completion_ms
         state["last_completed_at_ms"] = completion_ms

@@ -25,6 +25,21 @@ class FakeChildProcess:
         return 0
 
 
+def test_usage_separates_warning_and_reports_partial_failure_coverage(tmp_path):
+    metrics = UsageMetrics(tmp_path)
+    metrics.record("mcp", "search_knowledge", "success", 0.01)
+    metrics.record("mcp", "search_knowledge", "warning", 0.02)
+    metrics.record("mcp", "search_knowledge", "error", 0.01, "工具执行异常")
+    metrics.record("mcp", "search_solutions", "error", 0.01)
+    with metrics._connect() as db:
+        db.execute("DELETE FROM usage_failures WHERE operation='search_solutions'")
+    report = metrics.summary()
+    assert report["warning_count"] == 1
+    assert report["failure_count"] == 2
+    assert report["unexplained_failures"] == 1
+    assert report["calls"] == 4
+
+
 def test_usage_counts_and_no_samples(tmp_path):
     metrics = UsageMetrics(tmp_path)
     assert metrics.summary()["success_rate"] is None

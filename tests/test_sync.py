@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -634,6 +635,46 @@ def test_catalog_delta_writes_only_changed_rows(knowledge_system, source_root):
     files[1].write_text("restored", encoding="utf8")
     sync.scan_root(root["id"])
     assert len(sync.search_catalog("note-1.md")) == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows long paths")
+def test_catalog_walk_long_paths_keep_normal_identity(knowledge_system, source_root):
+    root = knowledge_system.sync.register_root(
+        name="long", root_path=str(source_root), connector_type="local_files", sync_mode="catalog"
+    )
+    relative = Path(*(["directory-segment-123456"] * 11), "probe-extended.md")
+    expected = source_root / relative
+    physical = Path("\\\\?\\" + str(expected))
+    physical.parent.mkdir(parents=True)
+    try:
+        physical.write_text("not authorized for indexing", encoding="utf8")
+        assert knowledge_system.sync.scan_root(root["id"])["cataloged"] == 1
+        assert knowledge_system.sync.scan_root(root["id"])["unchanged"] == 1
+        with knowledge_system.database.connect() as db:
+            row = db.execute(
+                "SELECT source_uri,relative_path,state FROM sync_items WHERE root_id=?",
+                (root["id"],),
+            ).fetchone()
+        assert tuple(row) == (str(expected), str(relative), "cataloged")
+    finally:
+        physical.unlink(missing_ok=True)
+        for folder in list(physical.parents)[:11]:
+            folder.rmdir()
+
+
+def test_root_access_failure_is_actionable_and_does_not_log_paths(knowledge_system, source_root):
+    knowledge_system.sync.register_root(
+        name="lost", root_path=str(source_root), connector_type="local_files", sync_mode="catalog"
+    )
+    source_root.rename(source_root.with_name("renamed-for-test"))
+    report = run_sync(knowledge_system, local_only=True, process_outbox=False)
+    assert report["failed_roots"] == 1
+    event = json.loads(
+        (knowledge_system.settings.data_root / "runs/diagnostics/sync/latest.json")
+        .read_text("utf8")
+    )
+    assert event["issues"][0]["code"] == "root_missing"
+    assert str(source_root) not in json.dumps(event, ensure_ascii=False)
 
 
 def test_incomplete_catalog_walk_never_loses_entries(knowledge_system, source_root, monkeypatch):

@@ -51,7 +51,7 @@ def _rows(base, rel, fields):
             yield [row[k].strip() for k in fields]
 
 
-def search_assets(data_root: Path, query: str, scope="all", limit=6):
+def search_assets(data_root: Path, query: str, scope="all", limit=6, *, notices=None):
     words = query.casefold().split()
     if not words or len(query) > 120 or scope not in {"all", "ready", "archive"}:
         raise ValueError("invalid search")
@@ -59,21 +59,33 @@ def search_assets(data_root: Path, query: str, scope="all", limit=6):
     if not base:
         raise FileNotFoundError("not configured")
     matches = []
+    readable = 0
     for archive, file, fields in (
         (False, "素材来源.csv", ("用途", "名称", "系列", "路径", "SHA256")),
         (True, "00-原包索引/原包清单.csv", ("分类", "文件", "格式", "原包相对路径")),
     ):
         if scope == ("ready" if archive else "archive"):
             continue
-        for label, name, series, rel, *digest in _rows(base, file, fields):
-            title = (label + " " + name).casefold()
-            haystack = f"{title} {series} {rel}".casefold()
-            if not all(w in haystack for w in words):
-                continue
-            score = sum(w in title for w in words) + 3 * (
-                query.casefold() in (label.casefold(), name.casefold())
-            )
-            matches.append((-score, archive, name, label, series, rel, digest))
+        candidates = []
+        try:
+            for label, name, series, rel, *digest in _rows(base, file, fields):
+                title = (label + " " + name).casefold()
+                haystack = f"{title} {series} {rel}".casefold()
+                if not all(w in haystack for w in words):
+                    continue
+                score = sum(w in title for w in words) + 3 * (
+                    query.casefold() in (label.casefold(), name.casefold())
+                )
+                candidates.append((-score, archive, name, label, series, rel, digest))
+        except (OSError, ValueError, csv.Error):
+            if notices is None or scope != "all":
+                raise
+            notices.append(f"{file} 缺失或不可读，结果仅来自另一份清单。请检查路径和格式。")
+            continue
+        readable += 1
+        matches.extend(candidates)
+    if not readable:
+        raise ValueError("no readable manifest")
     results = []
     for _, archive, name, label, series, rel, digest in sorted(matches)[: max(1, min(20, limit))]:
         item = {

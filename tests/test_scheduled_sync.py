@@ -264,3 +264,48 @@ def test_scheduled_local_sync_pauses_when_data_disk_is_low(
     assert result["status"] == "warning"
     assert result["low_disk"] is True
     assert result["results"] == []
+
+
+def test_retry_only_incomplete_roots_expires_and_invalidates_on_reboot(
+    knowledge_system, source_root, monkeypatch
+):
+    sync = knowledge_system.sync
+    for name in ["healthy", "offline"]:
+        path = source_root / name
+        path.mkdir()
+        sync.register_root(name=name, root_path=str(path),
+                           connector_type="local_files", sync_mode="catalog")
+    original = sync.scan_root
+    calls = []
+
+    def observe(uid):
+        name = sync.get_root(uid)["name"]
+        calls.append(name)
+        if name == "offline":
+            raise PermissionError("private location")
+        return original(uid)
+
+    monkeypatch.setattr(sync, "scan_root", observe)
+
+    def attempt(now, boot):
+        calls.clear()
+        report = run_scheduled_sync(
+            knowledge_system, now_ms=now, boot_id=boot,
+            weflow_import_runner=lambda _: _result(failed_sessions=0),
+        )
+        assert report["status"] == "failed"
+        assert report["last_success_at_ms"] is None
+        return sorted(calls)
+
+    assert attempt(1000, 1) == ["healthy", "offline"]
+    assert attempt(2000, 1) == ["offline"]
+    assert attempt(3000, 2) == ["healthy", "offline"]
+    assert attempt(4000 + FULL_SYNC_INTERVAL_MS, 2) == ["healthy", "offline"]
+    monkeypatch.setattr(sync, "scan_root", original)
+    recovered = run_scheduled_sync(
+        knowledge_system, now_ms=5000 + FULL_SYNC_INTERVAL_MS, boot_id=2,
+        weflow_import_runner=lambda _: _result(failed_sessions=0),
+    )
+    assert recovered["status"] == "completed"
+    assert recovered["full_sync"]["reused_roots"] == 1
+    assert len(recovered["full_sync"]["results"]) == 1

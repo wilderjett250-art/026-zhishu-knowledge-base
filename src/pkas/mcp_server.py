@@ -1046,14 +1046,16 @@ def search_ui_assets(
     if not query.strip() or len(query)>120:
         return envelope("请提供 1–120 字素材关键词",[],status="error")
     try:
-        items=search_assets(system().settings.data_root,query,scope,limit)
+        notices: list[str] = []
+        items=search_assets(system().settings.data_root,query,scope,limit,notices=notices)
     except (OSError,ValueError,csv.Error):
         return envelope("本机素材清单未配置或不可读取",[],status="error",
                         next_actions=["核对 knowledge-sources.json 和 CSV 格式、位置"])
     damaged=any(i["state"] in ("missing","checksum_failed") for i in items)
+    if damaged:
+        notices.append("部分文件缺失或校验未通过，请核对清单")
     return envelope(f"返回 {len(items)} 项，使用前核对许可",items,
-                    status="warning" if damaged else "success",
-                    next_actions=["部分文件缺失或校验未通过，请核对清单"] if damaged else [])
+                    status="warning" if notices else "success", next_actions=notices)
 
 
 def main() -> None:

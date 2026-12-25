@@ -137,6 +137,7 @@ def _write_report_at(data_root: Path, report: dict[str, Any]) -> str:
         counts={
             "full_sync_due": int(bool(result.get("full_sync_due"))),
             "selected_roots": int(full.get("selected_roots") or 0),
+            "reused_roots": int(full.get("reused_roots") or 0),
             "disabled_roots": int(full.get("disabled_roots") or 0),
             "weflow_enabled": int(bool(weflow) and weflow.get("status") != "disabled"),
             "weport_inbox_enabled": int(weflow.get("provider") == "weport"),

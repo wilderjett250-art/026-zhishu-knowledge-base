@@ -38,6 +38,18 @@ def local_classification(path: Path, stat: os.stat_result, taxonomy: dict[str, A
     return result
 
 
+def _io_path(path: Path) -> Path:
+    """Use extended syntax only for I/O below an already validated root."""
+    if os.name != "nt" or not path.is_absolute():
+        return path
+    raw = str(path)
+    if raw.startswith(("\\\\?\\", "\\\\.\\")):
+        return path
+    if raw.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + raw[2:])
+    return Path("\\\\?\\" + raw)
+
+
 class SyncBoundaryError(ValueError):
     pass
 
@@ -331,24 +343,25 @@ class SyncService:
         skipped_directories.update(
             name.casefold() for name in (additional_skipped_directories or set())
         )
+        walk_root = _io_path(root)
         if not recursive:
-            for path in root.iterdir():
+            for path in walk_root.iterdir():
                 if path.is_file() and not path.is_symlink():
-                    yield path
+                    yield root / path.name
             return
         def abort_incomplete_walk(error: OSError) -> None:
             # A partial enumeration is not evidence that the other files vanished.
             raise error
 
         for directory, names, filenames in os.walk(
-            root, followlinks=False, onerror=abort_incomplete_walk
+            walk_root, followlinks=False, onerror=abort_incomplete_walk
         ):
             names[:] = [name for name in names if name.casefold() not in skipped_directories]
-            base = Path(directory)
+            physical = Path(directory)
+            base = root / physical.relative_to(walk_root)
             for filename in filenames:
-                path = base / filename
-                if not path.is_symlink():
-                    yield path
+                if not (physical / filename).is_symlink():
+                    yield base / filename
 
     def _existing_item(self, root_id: str, external_id: str) -> dict[str, Any] | None:
         with self.database.connect() as connection:
@@ -543,7 +556,8 @@ class SyncService:
             counts["files_seen"] += 1
             relative = str(path.relative_to(root_path))
             try:
-                stat = path.stat()
+                access = _io_path(path) if len(str(path)) >= 248 else path
+                stat = access.stat()
             except OSError as exc:
                 error_code = getattr(exc, "winerror", None) or getattr(exc, "errno", None)
                 if isinstance(exc, FileNotFoundError) or error_code in {2, 3}:

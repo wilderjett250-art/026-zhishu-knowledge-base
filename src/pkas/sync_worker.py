@@ -2,6 +2,7 @@ import argparse
 import json
 import shutil
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from pkas.run_diagnostics import issue, root_scan_issues, write_run_receipt
@@ -16,6 +17,7 @@ def run_sync(
     local_only: bool = False,
     process_outbox: bool = True,
     minimum_free_bytes: int = 0,
+    completed_scans: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     started_at = datetime.now(UTC).isoformat()
     selected = [
@@ -32,6 +34,7 @@ def run_sync(
     disabled = 0
     outbox_warning = 0
     low_disk = False
+    reused = 0
     for root in selected:
         if minimum_free_bytes and shutil.disk_usage(
             knowledge_system.settings.data_root
@@ -39,6 +42,13 @@ def run_sync(
             low_disk = True
             break
         try:
+            if (
+                local_only and completed_scans and root.get("last_scan_at")
+                and completed_scans.get(root["id"]) == root["last_scan_at"] == root["updated_at"]
+                and Path(root["root_uri"]).is_dir()
+            ):
+                reused += 1
+                continue
             result = knowledge_system.sync.scan_root(root["id"])
             root_errors = (
                 int(result.get("errors", 0))
@@ -64,12 +74,20 @@ def run_sync(
             )
         except (OSError, ValueError) as exc:
             failed += 1
+            code = "root_failed"
+            if getattr(exc, "winerror", None) == 206:
+                code = "root_long_path"
+            elif isinstance(exc, FileNotFoundError):
+                code = "root_missing"
+            elif isinstance(exc, PermissionError):
+                code = "root_denied"
             results.append(
                 {
                     "root_id": root["id"],
                     "name": root["name"],
                     "status": "failed",
                     "error_type": type(exc).__name__,
+                    "issue_code": code,
                 }
             )
     daily_closeout: dict[str, Any] = {
@@ -98,6 +116,7 @@ def run_sync(
         "started_at": started_at,
         "completed_at": completed_at,
         "selected_roots": len(selected),
+        "reused_roots": reused,
         "failed_roots": failed,
         "warning_roots": warning,
         "disabled_roots": disabled,
@@ -112,7 +131,7 @@ def run_sync(
     issues = []
     for row in results:
         if row["status"] == "failed":
-            issues.append(issue("root_failed", root_id=row["root_id"]))
+            issues.append(issue(row["issue_code"], root_id=row["root_id"]))
             continue
         result = row.get("result") or {}
         issues.extend(root_scan_issues(result, row["root_id"]))
@@ -126,7 +145,7 @@ def run_sync(
         knowledge_system.settings.data_root,
         kind="sync", status=report["status"],
         counts={
-            "selected_roots": len(selected), "failed_roots": failed,
+            "selected_roots": len(selected), "failed_roots": failed, "reused_roots": reused,
             "warning_roots": warning, "disabled_roots": disabled,
             "index_outbox_warnings": outbox_warning,
             "no_local_roots": int(no_local_roots),

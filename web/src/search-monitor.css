@@ -14,9 +14,10 @@
 .sm-panel :focus-visible {outline:2px solid #9fd7ff;outline-offset:3px}
 .sm-panel :disabled {opacity:.65;cursor:wait}
 .sm-panel .sm-signals {color:#bdd5e2;gap:6px 22px;margin:18px 0 10px;border-block:1px solid var(--edge);padding:10px 0;font-size:12px}
-.sm-summary {display:flex;gap:8px;align-items:baseline;color:var(--muted)}
+.sm-summary {display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;color:var(--muted)}
 .sm-summary b {font:600 30px/1.55 Bahnschrift,sans-serif;color:#fff}
-.sm-summary span {margin-left:auto}
+.sm-summary span {white-space:nowrap}
+.sm-summary span:first-of-type {margin-left:auto}
 .sm-scroll {overflow:auto}
 .sm-panel table {width:100%;border-collapse:collapse;white-space:nowrap;font-size:13px}
 .sm-panel :is(td,th) {text-align:right;border-bottom:1px solid var(--edge);padding:8px 10px}

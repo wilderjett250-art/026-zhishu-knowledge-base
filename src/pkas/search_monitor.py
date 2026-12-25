@@ -17,7 +17,8 @@ from pkas.practice_api import PrivateRoute, library
 from pkas.ui_assets import source_path
 
 TOOLS = ("search_knowledge", "search_experience", "search_solutions", "search_ui_assets")
-CHECKS = ("files", "experience", "solution", "assets", "visibility")
+CHECKS = ("files", "experience", "solution", "assets", "visibility",
+          "trace", "catalog", "chat", "fallback")
 router = APIRouter(
     prefix="/api/runtime/retrieval", route_class=PrivateRoute, dependencies=[Depends(library)]
 )

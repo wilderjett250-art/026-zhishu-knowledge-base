@@ -10,12 +10,43 @@ from pkas.config import Settings
 from pkas.practice_seed import reference_cards
 from pkas.practices import PracticeLibrary
 from pkas.system import KnowledgeSystem
+from pkas.weport_local import _store, _text
+
+
+def _catalog(system, root):
+    directory = root / "sample"
+    directory.mkdir()
+    (directory / "sample947.md").write_text("catalog only", encoding="utf8")
+    scope = system.sync.register_root(
+        name="sample", root_path=str(directory), connector_type="local_files", sync_mode="catalog"
+    )
+    first = system.sync.scan_root(scope["id"])
+    second = system.sync.scan_root(scope["id"])
+    return first["cataloged"] == second["unchanged"] == 1 and not first["indexed"]
+
+
+def _chat(system):
+    raw = dict(createTime=1700000000, senderUsername="sample", isSend=1,
+               localType=1, parsedContent="CHAT947")
+    message = _text(raw, "filehelper", "sample")
+    stats = {"imported_messages": 0, "duplicate_messages": 0}
+    for _ in range(2):
+        _store(system, "filehelper", "sample", [message], stats)
+    visible = server.search_customer_messages("CHAT947", include_candidates=True)
+    allowed = server.search_customer_messages(
+        "CHAT947", include_candidates=True, include_restricted=True
+    )
+    return (
+        stats["imported_messages"] == stats["duplicate_messages"] == 1
+        and visible["status"] == allowed["status"] == "success"
+        and not visible["data"] and len(allowed["data"]) == 1
+    )
 
 
 def exercise(root: Path):
     settings = Settings(
         _env_file=None,
-        project_root=root,
+        project_root=root / "workspace",
         data_root=root / "data",
         integration_home=root,
         embedding_enabled=False,
@@ -40,6 +71,19 @@ def exercise(root: Path):
         )
         found = server.search_knowledge("EXAMPLE947", retrieval_mode="a")["data"]
         result["files"] = bool(found and found[0]["source_id"] == doc["source_id"])
+        for name, probe in [("catalog", lambda: _catalog(server.system(), root)),
+                            ("chat", lambda: _chat(server.system()))]:
+            try:
+                result[name] = probe()
+            except Exception:
+                result[name] = False
+        original = server.read_document(found[0]["document_id"])["data"] if found else None
+        result["trace"] = bool(
+            original and original["source_id"] == doc["source_id"]
+            and "EXAMPLE947" in original["text"]
+        )
+        fallback = server.search_knowledge("EXAMPLE947", retrieval_mode="ab")["data"]
+        result["fallback"] = bool(fallback and fallback[0]["source_id"] == doc["source_id"])
         lib = PracticeLibrary(settings.data_root)
         _, card = reference_cards()[0]
         for kind, search, title in [

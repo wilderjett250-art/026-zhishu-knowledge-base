@@ -59,6 +59,26 @@ def test_asset_boundary(tmp_path, rel):
         search_assets(tmp_path, "mark", "ready")
 
 
+@pytest.mark.parametrize("missing", ["原包清单.csv", "素材来源.csv"])
+def test_one_missing_manifest_preserves_other_results(knowledge_system, monkeypatch, missing):
+    monkeypatch.setattr(mcp_server, "_SYSTEM", knowledge_system)
+    base = manifests(knowledge_system.settings.data_root)
+    archive = base / "00-原包索引" / "原包清单.csv"
+    ready = base / "素材来源.csv"
+    absent, remaining = (archive, ready) if missing == archive.name else (ready, archive)
+    absent.unlink()
+    result = mcp_server.search_ui_assets("mark")
+    assert result["status"] == "warning"
+    assert missing in result["next_actions"][0]
+    expected = "verified" if remaining == ready else "archive_only"
+    assert [row["state"] for row in result["data"]] == [expected]
+    assert mcp_server.search_ui_assets("mark", "archive" if absent == archive else "ready")[
+        "status"
+    ] == "error"
+    remaining.unlink()
+    assert mcp_server.search_ui_assets("mark")["status"] == "error"
+
+
 def test_check_access_and_history(test_settings, monkeypatch):
     url = "/api/runtime/retrieval"
     monkeypatch.setattr(search_monitor, "_probe", lambda: {"timeout": False})
@@ -87,6 +107,7 @@ def test_check_access_and_history(test_settings, monkeypatch):
 def test_check_isolated(test_settings):
     root = test_settings.data_root
     state = search_monitor._probe()
+    assert {"catalog", "chat", "trace", "fallback"}.issubset(state)
     assert state == dict.fromkeys(search_monitor.CHECKS, True)
     assert not (root / "practices" / "library.sqlite").exists()
     assert not search_monitor._path(root).exists()
