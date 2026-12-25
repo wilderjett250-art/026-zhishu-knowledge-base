@@ -307,16 +307,19 @@ class RetrievalService:
             remaining_chars -= len(combined)
         rerank_candidates = rerank_candidates[: len(documents)]
         input_chars = sum(len(document) for document in documents)
-        if any(not document for document in documents):
+        if len(documents) < 2 or any(not document for document in documents):
             return (
                 candidates,
                 "degraded",
-                "部分候选缺少正文，已保留 RRF 顺序。",
+                "可重排正文不足两条或存在空候选，已保留 RRF 顺序。",
                 len(documents),
                 input_chars,
             )
         try:
-            response = self.reranker.rerank(query, documents, top_n=limit)
+            response = self.reranker.rerank(query, documents, top_n=len(documents))
+            indices = [index for index, _ in response.scores]
+            if sorted(indices) != list(range(len(documents))):
+                raise RerankError("重排名次缺失、重复或越界。")
         except RerankError as exc:
             return (
                 candidates,
@@ -349,7 +352,8 @@ class RetrievalService:
             reverse=True,
         )
         reranked.extend(item for index, item in enumerate(rerank_candidates) if index not in used)
-        reranked.extend(candidates[limit:])
+        # The character budget can stop well before the nominal candidate limit.
+        reranked.extend(candidates[len(documents):])
         return reranked, "applied", None, len(documents), input_chars
 
     def _health(
@@ -505,6 +509,8 @@ class RetrievalService:
                 else:
                     semantic_items = semantic.items
                     if semantic.warning:
+                        if not semantic_items and semantic.status == "warning":
+                            vector_state = "failed"
                         warnings.append(semantic.warning)
         else:
             if retrieval_mode in {"a", "ab"}:
@@ -533,6 +539,8 @@ class RetrievalService:
                 else:
                     semantic_items = semantic.items
                     if semantic.warning:
+                        if not semantic_items and semantic.status == "warning":
+                            vector_state = "failed"
                         warnings.append(semantic.warning)
 
         semantic_items = [

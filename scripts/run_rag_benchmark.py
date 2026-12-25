@@ -112,6 +112,16 @@ def _run_mode(
 
     for case in cases:
         started = time.perf_counter()
+        stratum = f"{case.get('category') or 'general'}:{case.get('difficulty') or 'normal'}"
+        bucket = strata.setdefault(stratum, Counter())
+        bucket["count"] += 1
+        expected = {str(source_id) for source_id in case["expected_source_ids"]}
+        expected_sources += len(expected)
+        indexed_expected_sources += sum(
+            source_statuses.get(source_id) == "indexed" for source_id in expected
+        )
+        vectorized_expected_sources += len(expected & vector_source_ids)
+        vector_eligible_cases += int(bool(expected & vector_source_ids))
         try:
             response = system.retrieval.search(
                 case["query"],
@@ -124,18 +134,17 @@ def _run_mode(
                 retrieval_mode=mode,  # type: ignore[arg-type]
             )
             returned = [str(item.get("source_id") or "") for item in response.results]
-            expected = {str(source_id) for source_id in case["expected_source_ids"]}
-            expected_sources += len(expected)
-            indexed_expected_sources += sum(
-                source_statuses.get(source_id) == "indexed" for source_id in expected
-            )
-            vectorized_expected_sources += len(expected & vector_source_ids)
-            vector_eligible_cases += int(bool(expected & vector_source_ids))
+            if mode in {"b", "ab"} and response.health.vector_state not in {"found", "empty"}:
+                errors += 1
+                warnings["vector_unavailable"] += 1
+                continue
+            if (mode == "ab" and rerank_mode == "always"
+                    and response.health.rerank_status != "applied"):
+                errors += 1
+                warnings["rerank_not_applied"] += 1
+                continue
             score = _score_case(returned, expected, top_k)
-            stratum = f"{case.get('category') or 'general'}:{case.get('difficulty') or 'normal'}"
-            bucket = strata.setdefault(stratum, Counter())
             bucket.update(
-                count=1,
                 hit=int(score["hit"]),
                 located_recall=float(score["located_recall"]),
                 mrr=float(score["mrr"]),
@@ -155,7 +164,7 @@ def _run_mode(
         finally:
             latencies.append((time.perf_counter() - started) * 1000)
 
-    count = int(totals["count"])
+    count = len(cases)
 
     def average(name: str) -> float:
         return round(float(totals[name]) / count, 6) if count else 0.0
@@ -165,7 +174,7 @@ def _run_mode(
         "retrieval_mode": mode,
         "rerank_mode": rerank_mode,
         "case_count": len(cases),
-        "evaluated_count": count,
+        "evaluated_count": int(totals["count"]),
         "error_count": errors,
         "hit_rate_at_k": average("hit"),
         "source_located_recall_at_k": average("located_recall"),

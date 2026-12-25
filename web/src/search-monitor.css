@@ -44,7 +44,7 @@
 .sm-flow {grid-template-columns:repeat(3,minmax(0,1fr))}
 .sm-flow>div {background:#0c212b}
 .sm-flow>div>div {border-radius:6px;background:#203d4a;height:6px}
-.sm-flow i {display:block;height:100%;background:#66e1c6;border-radius:6px;transition:width .3s ease}
+.sm-flow i {display:block;height:100%;background:#66e1c6;border-radius:6px;transform-origin:left;transition:transform .3s ease}
 .sm-flow>div:nth-child(1) i {background:#81b5f2}
 .sm-flow>div:nth-child(2) i {background:#52c5df}
 .sm-panel h3 {font-size:15px;margin:20px 0 0;color:#ecf5f8}

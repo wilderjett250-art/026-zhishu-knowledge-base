@@ -34,7 +34,7 @@ export default function FlowPanel({health}:{health: Health}){
       <div className="sm-flow" aria-label="检索至引文">
         {([["有效观测", f.measured],["返回候选",f.candidate],["返回引文",f.quoted]] as const).map(([key,n])=>
           <div key={key}><span>{key}</span><strong>{num(n)}</strong>
-            <div><i style={{width:(100*n/f.measured)+"%"}}/></div></div>)}
+            <div><i style={{transform: "scaleX(" + n/f.measured + ")"}}/></div></div>)}
       </div>
       <p>仅文档 {f.files} · 仅会话 {f.chats} · 联合 {f.combined} · 限定项目 {f.workspace}。只统计新版 search_knowledge 的完整回执，含告警；有引文不等于回答正确。</p>
       <div className="sm-observations">

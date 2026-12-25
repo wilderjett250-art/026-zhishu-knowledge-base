@@ -2,6 +2,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { api, post } from "./api";
 import FoundationSearch from "./FoundationSearch";
 import QualityPanel from "./QualityPanel";
+import ComparisonPanel from "./ComparisonPanel";
 
 type Json = Record<string, any>;
 
@@ -245,6 +246,7 @@ export default function RagLab({ busy, setEvidence }: { busy: boolean; setEviden
   const retrievalSurfaces = status?.retrieval_surfaces ?? {};
   return <>
     <FoundationSearch />
+    <ComparisonPanel />
     <QualityPanel />
     {notice && <div className="rag-notice">{notice}</div>}
     <section className="rag-metrics">

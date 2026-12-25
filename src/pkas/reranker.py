@@ -1,3 +1,4 @@
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from threading import Lock
@@ -96,6 +97,8 @@ class SiliconFlowReranker:
             raise RerankError("Rerank 服务连接或响应解析失败。") from None
         except (TimeoutError, OSError, ValueError):
             raise RerankError("Rerank 服务连接或响应解析失败。") from None
+        if not isinstance(response_payload, dict):
+            raise RerankError("Rerank 服务返回了无效结果。")
         results = response_payload.get("results")
         if not isinstance(results, list):
             raise RerankError("Rerank 服务返回了无效结果。")
@@ -104,9 +107,12 @@ class SiliconFlowReranker:
             try:
                 index = int(item["index"])
                 score = float(item["relevance_score"])
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, OverflowError):
                 raise RerankError("Rerank 服务返回了无效排序项。") from None
+            if type(item["index"]) is not int or not math.isfinite(score):
+                raise RerankError("Rerank 服务返回了无效排序项。")
             if index < 0 or index >= len(clean_documents):
                 raise RerankError("Rerank 服务返回了越界排序项。")
             scores.append((index, score))
-        return RerankResponse(scores=scores, usage=dict(response_payload.get("meta") or {}))
+        meta = response_payload.get("meta")
+        return RerankResponse(scores=scores, usage=meta if isinstance(meta, dict) else {})

@@ -3,6 +3,7 @@
 import hashlib
 import re
 from collections import defaultdict
+from itertools import zip_longest
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -118,7 +119,13 @@ def guard(system, groups, *, restricted, subject=None, claims=None):
     quotes = {}
     facts = defaultdict(lambda: defaultdict(list))
     subject = (subject or "").strip()
+    # A verbose first document must not spend the whole evidence budget.
+    # Group by source (not chunk), keeping sentence offsets and evidence IDs intact.
+    sources = defaultdict(dict)
     for ref, body, limit in _originals(system, groups, restricted):
+        group = ("file", ref["source_id"]) if "source_id" in ref else ("chat", ref["message_id"])
+        if len(sources.get(group, ())) >= 120:
+            continue
         for m in re.finditer(r"[^。！？!?\r\n]+[。！？!?]*", body):
             text = m.group().strip()
             if not text or len(text) > 600 or m.end() > limit:
@@ -129,20 +136,33 @@ def guard(system, groups, *, restricted, subject=None, claims=None):
                 continue
             key = ref.get("chunk_id") or ref["message_id"]
             eid = hashlib.sha256(f"{key}:{m.start()}:{text}".encode()).hexdigest()[:24]
-            quotes[eid] = {"evidence_id": eid, **ref, "quote": text}
+            sources[group][eid] = {"evidence_id": eid, **ref, "quote": text}
             fact = _fact(text)
             if fact:
                 attr, value = fact
                 facts[attr][value].append(eid)
-            if len(quotes) >= 120:
+            if len(sources[group]) >= 120:
                 break
-        if len(quotes) >= 120:
-            break
+    if sum(map(len, sources.values())) <= 120:
+        for group_quotes in sources.values():
+            quotes.update(group_quotes)
+    else:
+        streams = [iter(items.items()) for items in sources.values()]
+        for batch in zip_longest(*streams):
+            for pair in batch:
+                if pair is not None:
+                    quotes[pair[0]] = pair[1]
+                if len(quotes) == 120:
+                    break
+            if len(quotes) == 120:
+                break
     conflicts = []
     blocked = set()
     for (name, field), values in facts.items():
         if len(values) > 1:
-            ids = [i for group in values.values() for i in group]
+            ids = [i for group in values.values() for i in group if i in quotes]
+            if not ids:
+                continue
             conflicts.append({"subject": name, "field": field, "evidence_ids": ids})
             blocked.update(ids)
     passed = []

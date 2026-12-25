@@ -1,0 +1,42 @@
+.sm-panel.bench {
+  border-radius: 14px;
+  background: linear-gradient(115deg, #102530, #0e1c26 55%);
+  container-type: inline-size;
+  margin-block: 18px;
+}
+.bench button {touch-action: manipulation; min-height: 38px}
+.bench input[hidden] {display:none}
+.bench-tabs {display:inline-flex; flex-wrap:wrap; gap:4px; padding:4px; border-radius:10px; background:#091822; margin-top:18px}
+.bench-tabs button {border:0; border-radius:7px; color:#c2d3dd; background:transparent}
+.bench-tabs button:is(:hover,[aria-pressed=true]) {background:#224655; color:#fff}
+.bench [role=status] {margin:18px 0 12px; font-size:17px; font-weight:600; text-wrap:balance}
+.bench-grid {display:grid; grid-template-columns:minmax(0, 1.75fr) minmax(245px, 1fr); gap:24px; align-items:start}
+.bench-list {display:grid;gap:5px}
+.bench .bench-line {
+  display:grid; align-items:center; grid-template-columns:85px minmax(0,1fr) 61px 58px;
+  text-align:left; gap:10px; min-height:48px; padding:8px 12px; border-radius:9px;
+  border-color: transparent; background:transparent; font-variant-numeric:tabular-nums;
+}
+.bench-line strong,.bench-line span:last-child {text-align:right}
+.bench-line strong {font-size:15px}
+.bench-line span:last-child {color:#c3d8e2}
+.bench-track {display:block;height:9px;background:#264557;border-radius:12px;overflow:hidden}
+.bench-track i {display:block;height:100%;background:#85baf2;transform-origin:left;transition:transform .24s ease-out}
+.bench-line[aria-pressed=true] i {background:#6ce1ca}
+.bench .bench-line:hover {background:#163141}
+.bench .bench-line[aria-pressed=true] {border-color:#417870;background:#112f33}
+.bench-detail {background:#0a1821;border-radius:12px;padding:16px}
+.bench-detail h3 {margin:0;text-wrap:balance}
+.bench-detail dl {margin:8px 0}
+.bench-detail dl div {display:flex;justify-content:space-between;color:#bed1dc;padding-block:3px}
+.bench-detail dd {margin:0;color:#fff;font-weight:bold}
+.bench-detail p {margin:8px 0 0}
+.bench summary {cursor:pointer; padding-block:10px;color:#b5d8e4}
+.bench summary:hover {color:white}
+@container (max-width:720px) {.bench-grid {grid-template-columns:1fr;gap:12px}}
+@container (max-width:440px) {
+  .bench .bench-line {grid-template-columns:1fr auto auto;gap:6px}
+  .bench-track {grid-column:1/-1;grid-row:2}
+  .bench-tabs button {padding-inline:8px}
+}
+@media (prefers-reduced-motion:reduce) {.bench-track i {transition:none}}
