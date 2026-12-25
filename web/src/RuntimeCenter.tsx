@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, post } from "./api";
 import { formatSyncDuration, syncTimingStages } from "./sync-timing";
 import "./runtime-center.css";
+import SearchMonitor from "./SearchMonitor";
 
 type Service = { id: string; name: string; status: string; owned: boolean; controllable: boolean; detail: string };
 type Operation = { channel: string; operation: string; calls: number; failures: number; warnings: number; average_ms: number };
@@ -267,6 +268,7 @@ export default function RuntimeCenter() {
       <button className="quiet-button" disabled={busy} onClick={() => void load()}>刷新状态</button>
     </section>
 
+    <SearchMonitor />
     {connectionError && <p className="runtime-error" role="alert">{connectionError}</p>}
     {detailError && <p className="runtime-detail-warning" role="status">{detailError}；基础服务状态仍可使用。</p>}
 

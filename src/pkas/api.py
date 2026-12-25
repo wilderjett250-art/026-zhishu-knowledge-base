@@ -125,6 +125,7 @@ from pkas.schemas import (
     WeFlowManualSyncRequest,
 )
 from pkas.search_gateway import UnifiedSearchRequest, unified_search
+from pkas.search_monitor import router as search_monitor_router
 from pkas.summary_jobs import SummaryJobs
 from pkas.summary_routes import router as summary_router
 from pkas.system import KnowledgeSystem
@@ -439,6 +440,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.include_router(summary_router)
     app.include_router(practice_router)
+    app.include_router(search_monitor_router)
     app.include_router(rpa_router)
     app.add_middleware(
         CORSMiddleware,

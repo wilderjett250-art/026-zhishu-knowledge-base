@@ -13,6 +13,7 @@ from pkas.practice_vectors import lookup
 from pkas.practices import Practice, PracticeLibrary
 from pkas.search_gateway import UnifiedSearchRequest, unified_search
 from pkas.system import KnowledgeSystem
+from pkas.ui_assets import search_assets
 from pkas.usage_metrics import observe_tool
 
 mcp = MCPServer(
@@ -23,7 +24,9 @@ mcp = MCPServer(
         "自我画像候选和蒸馏样本候选工具。"
     ),
     instructions=(
-        "先检索再回答；重要结论保留 source_id、document_id、locator 和 original_uri。"
+        "任务依赖历史或个人资料时检索；普通常识或改写无需查库。"
+        "前端设计按需查交互经验、动效方案和 search_ui_assets。未命中不自动扩权。"
+        "重要结论保留 source_id、document_id、locator 和 original_uri。"
         "用 subject 限定对象，目录、摘要和分数只作线索。只用 retrieval.grounding.evidence "
         "中的引文作为原文依据。个人事实回答前再次调用 search_knowledge 传 claims 校验；"
         "只引用 verification.accepted，冲突列明不同来源和时间，不足说明无法确认，推断单列。"
@@ -124,6 +127,7 @@ def envelope(
 @mcp.tool(
     description=(
         "与EXE共用统一混合检索，返回来源、实际模式、参数和降级提示。"
+        "retrieval_mode: ab=混合（默认），a=文字，b=向量；limit 1–50。"
         "默认只查文件，不混入Codex任务请求；scopes可显式加入chats，聊天先查本地全文，"
         "明确包含受限资料时再查受控的会话摘要向量。"
         "默认不返回 restricted 资料；包含受限资料不改变云端处理授权。"
@@ -958,6 +962,7 @@ def _practice_search(kind, query, project, limit, include_restricted, semantic):
 
 @mcp.tool(
     description="按问题、报错、关键词查已收录开发经验。项目名精确过滤；受限条目须明确授权。"
+    "前端交互或表格交付可按现象搜索。semantic 默认关闭，开启时仅尝试本机模型。"
     "basis=feedback 是反馈，experiment 才是实验记录；详情用 uid 读取。",
     annotations=READ_ONLY_TOOL,
 )
@@ -973,7 +978,8 @@ def search_experience(
 
 
 @mcp.tool(
-    description="按用途检索已收录优秀方案、开源参考及可复用成品，核对版本、许可和局限。",
+    description="按用途检索已收录优秀方案、开源参考及可复用成品，核对版本、许可和局限。"
+    "如动效、配色或技术选型；project 精确匹配，semantic 默认关闭，使用 uid 查详情。",
     annotations=READ_ONLY_TOOL,
 )
 @observe_tool
@@ -1024,6 +1030,30 @@ def propose_experience(item: Practice, confirmed: bool = False) -> dict[str, Any
 @observe_tool
 def propose_solution(item: Practice, confirmed: bool = False) -> dict[str, Any]:
     return _propose("solution", item, confirmed)
+
+
+@mcp.tool(
+    description="按用途或名称查本机 UI 素材。空格分隔必含词，如 网络断开 或 Lucide scan。"
+    "scope=ready 查精选清单，archive 查原包目录，all 查两者。仅 verified 有校验通过的文件；"
+    "archive_only 只有目录线索。使用前核对许可，不解压、不上传、不执行文件。",
+    annotations=READ_ONLY_TOOL,
+)
+@observe_tool
+def search_ui_assets(
+    query: str, scope: Literal["ready","archive","all"]="all", limit: int=6,
+) -> dict[str,Any]:
+    import csv
+    if not query.strip() or len(query)>120:
+        return envelope("请提供 1–120 字素材关键词",[],status="error")
+    try:
+        items=search_assets(system().settings.data_root,query,scope,limit)
+    except (OSError,ValueError,csv.Error):
+        return envelope("本机素材清单未配置或不可读取",[],status="error",
+                        next_actions=["核对 knowledge-sources.json 和 CSV 格式、位置"])
+    damaged=any(i["state"] in ("missing","checksum_failed") for i in items)
+    return envelope(f"返回 {len(items)} 项，使用前核对许可",items,
+                    status="warning" if damaged else "success",
+                    next_actions=["部分文件缺失或校验未通过，请核对清单"] if damaged else [])
 
 
 def main() -> None:

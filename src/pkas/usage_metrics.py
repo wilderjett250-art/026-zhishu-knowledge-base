@@ -164,6 +164,7 @@ def observe_tool(function):
         started = time.monotonic()
         outcome = "error"
         reason = "工具执行异常"
+        result = None
         try:
             result = function(*args, **kwargs)
             outcome = result.get("status", "success") if isinstance(result, dict) else "success"
@@ -174,8 +175,14 @@ def observe_tool(function):
                 reason = None
             return result
         finally:
-            UsageMetrics(function.__globals__["system"]().settings.data_root).record(
-                "mcp", function.__name__, outcome, time.monotonic() - started, reason
-            )
+            # A broken telemetry store must never change a tool result or mask its error.
+            try:
+                from pkas.search_monitor import track
+                root = function.__globals__["system"]().settings.data_root
+                elapsed = time.monotonic() - started
+                UsageMetrics(root).record("mcp", function.__name__, outcome, elapsed, reason)
+                track(root, function.__name__, outcome, result, elapsed)
+            except Exception:
+                logging.getLogger(__name__).warning("Tool metrics unavailable")
 
     return wrapped
