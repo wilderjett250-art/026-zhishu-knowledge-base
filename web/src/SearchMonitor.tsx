@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import "./search-monitor.css";
+import FlowPanel, {type Health} from "./FlowPanel";
 
 type Run = { at: string; ms: number; version: string; checks: Record<string, boolean> };
 type Row = { name: string; found: number; empty: number; warning: number; error: number; seen: string; ms: number };
-type Report = { tools: Row[]; history: Run[]; signals: { rules: boolean | null; skill: boolean | null;
+type Report = Health & { tools: Row[]; history: Run[]; signals: { rules: boolean | null; skill: boolean | null;
   assets: boolean | null; last_skill?: string; unavailable?: boolean }; version: string };
 const names: Record<string,string> = {search_knowledge: "文档与会话",search_experience: "开发经验",search_solutions: "优秀方案",search_ui_assets: "UI 素材"};
 const instructions: Record<string,[string,string]> = {
@@ -86,6 +87,7 @@ export default function SearchMonitor(){
     {s&&<div className="sm-signals"><span>规则文件 · {flag(s.rules)}</span><span>检索 Skill · {flag(s.skill)}</span><span>素材清单 · {flag(s.assets)}</span><span>最近加载 Skill · {stamp(s.last_skill)}</span></div>}
     {s?.unavailable&&<p className="sm-bad">部分配置不可读，请检查本机来源配置。</p>}
     {report&&<>
+      <FlowPanel health={report} />
       <div className="sm-summary"><b>{calls.toLocaleString()}</b> 次检索
         <span>空结果 {rows.reduce((n,r)=>n+r.empty,0)}</span>
         <span className={rows.some(r=>r.warning)?"sm-warn":""}>告警 {rows.reduce((n,r)=>n+r.warning,0)}</span>

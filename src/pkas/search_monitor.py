@@ -8,7 +8,7 @@ import time
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -35,9 +35,50 @@ def _store(root):
     return sqlite3.connect(path, timeout=0.25)
 
 
+_FLOW = (
+    "measured", "candidate", "quoted", "conflict", "no_index", "no_result", "no_quote",
+    "vector_found", "vector_empty", "vector_disabled", "vector_pending", "vector_failed",
+    "files", "chats", "combined", "workspace", "vector_not_eligible",
+)
+
+
+def _flow_counts(result):
+    # Compute fixed labels only. Never persist arguments, IDs, quotes or raw warnings.
+    if not isinstance(result, dict):
+        return []
+    r = result.get("retrieval") or {}
+    rows, evidence = r.get("results"), (r.get("grounding") or {}).get("evidence")
+    if not isinstance(rows, list) or not isinstance(evidence, list):
+        return []
+    health = r.get("health") or {}
+    scopes = set(r.get("scopes") or [])
+    counts = ["measured"]
+    if scopes == {"files", "chats"}:
+        counts.append("combined")
+    elif scopes == {"files"} or scopes == {"chats"}:
+        counts.append(next(iter(scopes)))
+    if health.get("workspace_state") in {"scoped", "no_index"}:
+        counts.append("workspace")
+    vector = "vector_" + str(health.get("vector_state"))
+    if vector in _FLOW:
+        counts.append(vector)
+    if not rows:
+        counts.append("no_index" if health.get("workspace_state") == "no_index" else "no_result")
+    else:
+        counts.append("candidate")
+        if evidence:
+            counts.append("quoted")
+            if r["grounding"].get("status") == "conflict":
+                counts.append("conflict")
+        else:
+            counts.append("no_quote")
+    return counts
+
+
 def track(root, name, outcome, result, elapsed):
     if name not in TOOLS:
         return
+    labels = _flow_counts(result) if name == "search_knowledge" and outcome != "error" else []
     rows = (
         result.get("retrieval", {}).get("results")
         if name == "search_knowledge" and result
@@ -65,12 +106,19 @@ def track(root, name, outcome, result, elapsed):
             seen=max(seen,excluded.seen)""",
             (now.isoformat()[:13], name, state, round(elapsed * 1000), now.isoformat()),
         )
+        db.executemany(
+            """INSERT INTO counters VALUES(?, 'flow_v1', ?, 1, 0, ?)
+            ON CONFLICT(hour,tool,state) DO UPDATE SET n=n+1, seen=max(seen,excluded.seen)""",
+            [(now.isoformat()[:13], label, now.isoformat()) for label in labels],
+        )
         db.execute(
             "DELETE FROM counters WHERE hour<?", ((now - timedelta(days=30)).isoformat()[:13],)
         )
 
 
-def _recent(root, days):
+def _recent(root, days, *, flow=None):
+    if flow is not None:
+        flow.update(dict.fromkeys(_FLOW, 0))
     stats = {
         name: dict(name=name, found=0, empty=0, warning=0, error=0, ms=0, seen="") for name in TOOLS
     }
@@ -87,6 +135,8 @@ def _recent(root, days):
                     FROM counters WHERE hour>=? GROUP BY tool,state""",
                     (cutoff,),
                 ):
+                    if name == "flow_v1" and flow is not None and state in _FLOW:
+                        flow[state] = n
                     if name in stats and state in ("found", "empty", "warning", "error"):
                         item = stats[name]
                         item[state] = n
@@ -143,14 +193,91 @@ def monitor(request: Request, days: int = 7):
         raise HTTPException(400, "请选择 1、7 或 30 天")
     root = request.app.state.system.settings.data_root
     try:
-        tools, history = _recent(root, days)
+        flow = {}
+        tools, history = _recent(root, days, flow=flow)
     except (OSError, sqlite3.Error, ValueError) as exc:
         raise HTTPException(503, "监控记录读取失败，请检查空间或重试") from exc
+    # Read persisted health snapshots only; polling must never trigger an import or model call.
+    from pkas.run_diagnostics import read_run_receipts
+
+    snapshots = {}
+    try:
+        receipts = read_run_receipts(root)
+        for key, fields in {
+            "scheduled-sync": ("selected_roots", "failed_roots", "warning_roots",
+                               "weflow_imported_messages", "weflow_duplicates",
+                               "weflow_failed_sessions", "worker_total_ms"),
+            "continuity": ("qdrant_ready", "doc_pending", "doc_vectors", "weport_ready",
+                           "mcp_enabled", "messages", "chat_vectors"),
+        }.items():
+            latest = receipts[key]["latest"]
+            if latest:
+                snapshots[key] = {
+                    "at": latest["recorded_at"], "status": latest["status"],
+                    "counts": {k: latest["counts"][k] for k in fields if k in latest["counts"]},
+                }
+    except (KeyError, OSError, ValueError, TypeError):
+        snapshots = {"unavailable": True}
+    activity = None
+    path = root / "runtime" / "usage.sqlite"
+    if path.exists():
+        try:
+            cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat()[:13]
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.3)) as db:
+                rows = db.execute(
+                    "SELECT channel, SUM(calls) FROM usage WHERE hour>=? GROUP BY channel",
+                    (cutoff,),
+                )
+                activity = {k: n for k, n in rows if k in ("api", "mcp")}
+        except (sqlite3.Error, OSError, ValueError):
+            activity = None
     return {
         "status": "success",
         "summary": "本机检索记录",
-        "data": dict(version=__version__, signals=_signals(root), tools=tools, history=history),
+        "data": dict(version=__version__, signals=_signals(root), tools=tools, history=history,
+                     flow=flow, snapshots=snapshots, activity=activity),
     }
+
+
+_replay_lock = Lock()
+
+
+def _replay_worker(state):
+    def publish(data):
+        with _replay_lock:
+            state.replay_report = {"state": "running", **data}
+
+    try:
+        from pkas.eval_replay import replay
+
+        report = replay(state.system.settings.database_path, publish)
+        report["state"] = "complete"
+    except Exception:
+        report = {"state": "failed"}
+    with _replay_lock:
+        state.replay_report = report
+
+
+@router.get("/replay")
+def replay_status(request: Request):
+    with _replay_lock:
+        report = getattr(request.app.state, "replay_report", {"state": "idle"})
+    return {"status": "success", "summary": "本次服务运行期间的只读测评", "data": report}
+
+
+@router.post("/replay")
+def run_replay(request: Request):
+    state = request.app.state
+    with _replay_lock:
+        if getattr(state, "replay_report", {}).get("state") == "running":
+            raise HTTPException(409, "本地复测已在运行")
+        state.replay_report = {"state": "running", "done": 0}
+        try:
+            Thread(target=_replay_worker, args=(state,), daemon=True).start()
+        except RuntimeError as exc:
+            state.replay_report = {"state": "failed"}
+            raise HTTPException(503, "本地复测未能启动") from exc
+    return replay_status(request)
 
 
 def _probe():

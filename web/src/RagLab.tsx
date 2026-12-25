@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { api, post } from "./api";
 import FoundationSearch from "./FoundationSearch";
+import QualityPanel from "./QualityPanel";
 
 type Json = Record<string, any>;
 
@@ -244,6 +245,7 @@ export default function RagLab({ busy, setEvidence }: { busy: boolean; setEviden
   const retrievalSurfaces = status?.retrieval_surfaces ?? {};
   return <>
     <FoundationSearch />
+    <QualityPanel />
     {notice && <div className="rag-notice">{notice}</div>}
     <section className="rag-metrics">
       <Metric label="向量登记覆盖" value={metricsRefreshing ? "读取中" : hasVectorScope && coverage !== null ? `${coverage}%` : "暂无候选"} sub={metricsRefreshing ? "完整索引统计正在后台读取；不会阻塞页面或普通检索" : hasVectorScope ? `${status?.indexed_chunks ?? 0} / ${status?.eligible_chunks ?? 0} 片段 · 范围 ${status?.scope === "selected_l3" ? "仅 L3" : "全部正式资料"}；不等同于实时语义可用` : `当前范围 ${status?.scope === "selected_l3" ? "仅 L3" : "全部正式资料"}，暂无符合条件的片段；全文检索不受影响`} />
@@ -282,7 +284,7 @@ export default function RagLab({ busy, setEvidence }: { busy: boolean; setEviden
     </section>
 
     <section className="search-lab">
-      <header><div><small>检索验证</small><h2>检索与标注实验台</h2></div>{latest && <div className="latest-metrics"><span>Hit {percent(latest.hit_rate)}</span><span>标注P@5 {percent(latest.precision_at_k)}</span><span>nDCG {Number(latest.ndcg_at_k ?? 0).toFixed(3)}</span><span>覆盖 {percent(latest.judgment_coverage ?? 0)}</span></div>}</header>
+      <header><div><small>检索验证</small><h2>检索与标注实验台</h2></div>{latest && <div className="latest-metrics"><span>历史 Hit {percent(latest.hit_rate)}</span><span>{Number(latest.judgment_coverage) === 1 ? "标注 P@" + latest.top_k + " " + percent(latest.precision_at_k) : "标注不全，暂不展示精确率"}</span><span>nDCG {Number(latest.ndcg_at_k ?? 0).toFixed(3)}</span><span>覆盖 {percent(latest.judgment_coverage ?? 0)}</span></div>}</header>
       <form onSubmit={search}><input value={query} readOnly={Boolean(activeCaseId)} onChange={(event) => setQuery(event.target.value)} placeholder="输入一个你知道答案在哪份资料里的问题" /><select value={retrievalMode} onChange={(event) => setRequestedRetrievalMode(event.target.value)} aria-label="检索库模式"><option value="a">A · 目录/关键词</option><option value="b">B · 向量语义</option><option value="ab">AB · 混合检索</option></select><select value={rerankMode} onChange={(event) => setRerankMode(event.target.value)} aria-label="重排模式"><option value="auto">自动重排</option><option value="never">不重排</option><option value="always">强制重排</option></select><button disabled={working}>{activeCaseId ? "按当前模式重新检索" : "执行检索"}</button></form>
       {retrievalHealth && <div className={`retrieval-health ${retrievalHealth.sufficiency}`}><div><small>检索状态</small><strong>{healthLabel(retrievalHealth.sufficiency)}</strong><span>{actualRetrievalMode} · 候选 {retrievalHealth.candidate_count} · 返回 {retrievalHealth.result_count} · 来源 {retrievalHealth.source_count}</span></div><dl><Row label="检索策略" value={queryPlanLabel(retrievalHealth.query_plan)} /><Row label="策略候选" value={retrievalHealth.query_plan?.candidate_limit ?? "—"} /><Row label="目录索引" value={retrievalHealth.channels?.catalog ?? 0} /><Row label="全文检索" value={retrievalHealth.channels?.fts ?? 0} /><Row label="向量检索" value={retrievalHealth.channels?.vector ?? 0} /><Row label="重排" value={retrievalHealth.rerank_status} /><Row label="覆盖率" value={percent(retrievalHealth.vector_coverage)} /></dl>{retrievalHealth.query_plan?.reasons?.length > 0 && <p>{retrievalHealth.query_plan.reasons.join("；")}</p>}{retrievalHealth.reasons?.length > 0 && <p>{retrievalHealth.reasons.join("；")}</p>}</div>}
       <div className="lab-results">

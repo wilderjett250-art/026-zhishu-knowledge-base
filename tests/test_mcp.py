@@ -17,6 +17,18 @@ def test_mcp_version_matches_project_release() -> None:
     assert mcp_server.mcp.version == pkas.__version__
 
 
+def test_all_public_tools_are_metered_once(knowledge_system, monkeypatch):
+    from pkas.usage_metrics import UsageMetrics
+
+    monkeypatch.setattr(mcp_server, "_SYSTEM", knowledge_system)
+    for item in mcp_server.mcp._tool_manager.list_tools():
+        assert hasattr(item.fn, "__wrapped__"), item.name
+    mcp_server.list_sync_roots()
+    report = UsageMetrics(knowledge_system.settings.data_root).summary()
+    assert report["calls"] == 1
+    assert report["operations"][0]["operation"] == "list_sync_roots"
+
+
 def test_mcp_tool_annotations_match_side_effects() -> None:
     tools = {item.name: item for item in mcp_server.mcp._tool_manager.list_tools()}
 

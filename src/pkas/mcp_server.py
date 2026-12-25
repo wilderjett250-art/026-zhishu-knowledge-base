@@ -212,6 +212,7 @@ def read_document(
     description="列出最近导入的本地资料来源及其领域、隐私级别和哈希。",
     annotations=READ_ONLY_TOOL,
 )
+@observe_tool
 def list_sources(limit: int = 50) -> dict[str, Any]:
     items = system().repository.list_sources(max(1, min(limit, 200)))
     return envelope(f"已读取 {len(items)} 个资料来源", items)
@@ -224,6 +225,7 @@ def list_sources(limit: int = 50) -> dict[str, Any]:
     ),
     annotations=READ_ONLY_TOOL,
 )
+@observe_tool
 def inspect_import_path(path: str, recursive: bool = True) -> dict[str, Any]:
     try:
         result = system().ingestion.inspect_path(path, recursive)
@@ -248,6 +250,7 @@ def inspect_import_path(path: str, recursive: bool = True) -> dict[str, Any]:
     ),
     annotations=ADDITIVE_IDEMPOTENT_TOOL,
 )
+@observe_tool
 def import_confirmed_path(
     path: str,
     inspection_token: str = "",
@@ -297,6 +300,7 @@ def import_confirmed_path(
     ),
     annotations=READ_ONLY_TOOL,
 )
+@observe_tool
 def list_sync_roots() -> dict[str, Any]:
     items = system().sync.list_roots()
     return envelope(f"已读取 {len(items)} 个资料源", items)
@@ -310,6 +314,7 @@ def list_sync_roots() -> dict[str, Any]:
     ),
     annotations=ADDITIVE_IDEMPOTENT_TOOL,
 )
+@observe_tool
 def register_sync_root(
     name: str,
     root_path: str,
@@ -348,6 +353,7 @@ def register_sync_root(
     ),
     annotations=ADDITIVE_IDEMPOTENT_TOOL,
 )
+@observe_tool
 def scan_sync_root(root_id: str) -> dict[str, Any]:
     try:
         result = system().sync.scan_root(root_id)
@@ -361,6 +367,7 @@ def scan_sync_root(root_id: str) -> dict[str, Any]:
     description="在已授权目录按文件名或相对路径实时定位文件；仅返回元数据，不读取正文，不是原文依据。",
     annotations=READ_ONLY_TOOL,
 )
+@observe_tool
 def locate_local_files(query: str, limit: int = 20) -> dict[str, Any]:
     service = system().machine_catalog
     if not hasattr(service, "locate"):
@@ -397,6 +404,7 @@ def search_source_catalog(
     ),
     annotations=READ_ONLY_TOOL,
 )
+@observe_tool
 def discover_weflow_exports(
     records_path: str | None = None,
     keyword: str = "",
@@ -445,6 +453,7 @@ def _resolve_weflow_selection(
     ),
     annotations=READ_ONLY_TOOL,
 )
+@observe_tool
 def inspect_weflow_exports(
     session_ids: list[str] | None = None,
     records_path: str | None = None,
@@ -490,6 +499,7 @@ def inspect_weflow_exports(
     ),
     annotations=ADDITIVE_IDEMPOTENT_TOOL,
 )
+@observe_tool
 def import_confirmed_weflow_exports(
     inspection_token: str,
     session_ids: list[str] | None = None,
@@ -698,6 +708,7 @@ def get_agent_token_usage() -> dict[str, Any]:
     ),
     annotations=ADDITIVE_TOOL,
 )
+@observe_tool
 def save_persona_candidate(
     observation_type: str,
     statement: str,
@@ -723,6 +734,7 @@ def save_persona_candidate(
     description=("把一次高质量问答、决策或表达偏好保存为待审核蒸馏样本。不会自动批准或用于训练。"),
     annotations=ADDITIVE_TOOL,
 )
+@observe_tool
 def save_distillation_candidate(
     example_type: str,
     input_text: str,
@@ -759,6 +771,7 @@ def save_distillation_candidate(
     ),
     annotations=READ_ONLY_TOOL,
 )
+@observe_tool
 def list_weflow_customers(
     limit: int = 100,
     include_candidates: bool = False,
@@ -778,6 +791,7 @@ def list_weflow_customers(
     ),
     annotations=READ_ONLY_TOOL,
 )
+@observe_tool
 def get_customer_timeline(
     customer_id: str,
     limit: int = 100,
@@ -848,6 +862,7 @@ def search_customer_messages(
     ),
     annotations=ADDITIVE_TOOL,
 )
+@observe_tool
 def prepare_customer_reply_context(
     customer_id: str,
     task: str,
@@ -888,6 +903,7 @@ def prepare_customer_reply_context(
     ),
     annotations=ADDITIVE_TOOL,
 )
+@observe_tool
 def save_customer_signal_candidate(
     customer_id: str,
     signal_type: str,

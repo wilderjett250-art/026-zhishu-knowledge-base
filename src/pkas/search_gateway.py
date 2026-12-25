@@ -58,9 +58,17 @@ def unified_search(system, request: UnifiedSearchRequest) -> dict:
         if request.retrieval_mode in {"b", "ab"} and not (
             health and health.get("channels", {}).get("vector")
         ):
-            warnings.append(
-                "本次没有向量命中：B库未启用、不可用或没有找到候选。"
-            )
+            vector_state = (health or {}).get("vector_state")
+            note = {
+                "no_index": "请核对项目路径及正文索引；仅登记目录不能检索正文。",
+                "disabled": "本次没有向量命中：语义检索未启用。",
+                "pending": "本次没有向量命中：索引尚未完成。",
+                "not_eligible": "本次没有向量命中：尚无符合语义索引条件的资料。",
+                "failed": "本次没有向量命中：向量请求失败，请检查语义服务。",
+                "empty": "本次没有向量命中：向量检索未返回可用候选。",
+                "found": "向量候选未进入本次返回结果。",
+            }.get(vector_state, "本次没有向量命中。")
+            warnings.append(note)
         groups["files"] = {"status": "ok", "results": response.results, "mode": mode}
         results.extend(response.results)
     if "chats" in request.scopes:
@@ -120,6 +128,8 @@ def unified_search(system, request: UnifiedSearchRequest) -> dict:
     )
     if grounding["status"] == "conflict":
         warnings.append("原文中存在不一致的说法，请并列核对来源和时间。")
+    elif results and not grounding["evidence"]:
+        warnings.append("候选未提供可引用原文。请核对来源、正文与对象限定，勿据此断言。")
     if request.claims and grounding["verification"]["rejected"]:
         warnings.append("已移除无原文支持或存在冲突的断言。")
     return {

@@ -40,6 +40,8 @@ class RetrievalHealth:
     rerank_input_chars: int = 0
     fusion_weights: dict[str, float] = field(default_factory=dict)
     query_plan: dict[str, Any] = field(default_factory=dict)
+    workspace_state: str = "unscoped"
+    vector_state: str = "not_requested"
 
 
 @dataclass(slots=True)
@@ -442,12 +444,17 @@ class RetrievalService:
         vector_coverage: dict[str, Any] | None = None
         semantic_allowed = retrieval_mode in {"b", "ab"} and self.vector_index.enabled
         scoped_source_ids = (
-            self.repository.source_ids_for_workspace(workspace_path)
-            if workspace_path
+            self.repository.source_ids_for_workspace(
+                workspace_path, domain=domain, include_restricted=include_restricted
+            )
+            if workspace_path is not None
             else None
         )
-        if workspace_path and not scoped_source_ids:
+        vector_state = "not_requested" if retrieval_mode == "a" else "disabled"
+        if workspace_path is not None and not scoped_source_ids:
             warnings.append("当前项目范围没有已索引资料，已阻止跨项目召回。")
+            if retrieval_mode != "a":
+                vector_state = "no_index"
             semantic_allowed = False
         if semantic_allowed:
             # Do the cheap SQLite eligibility check before opening embedded
@@ -456,14 +463,18 @@ class RetrievalService:
             # applicable, not a reason to load an old/stale collection.
             vector_coverage = self.vector_index.coverage()
             if not vector_coverage["eligible"]:
+                vector_state = "not_eligible"
                 semantic_allowed = False
             elif not vector_coverage["indexed"]:
+                vector_state = "pending"
                 semantic_allowed = False
                 warnings.append("已选择语义资料，但向量索引尚未完成；本次先使用全文检索。")
 
         # Both channels are read-only.  Run them concurrently only when the
         # caller requested hybrid retrieval; the merge and ranking below remain
         # unchanged, so this reduces wall-clock time without changing results.
+        if semantic_allowed:
+            vector_state = "empty"
         if retrieval_mode == "ab" and semantic_allowed:
             with ThreadPoolExecutor(max_workers=2, thread_name_prefix="pkas-search") as pool:
                 lexical_future = pool.submit(
@@ -489,6 +500,7 @@ class RetrievalService:
                 try:
                     semantic = semantic_future.result()
                 except VectorIndexError as exc:
+                    vector_state = "failed"
                     warnings.append(str(exc))
                 else:
                     semantic_items = semantic.items
@@ -516,6 +528,7 @@ class RetrievalService:
                         source_ids=scoped_source_ids,
                     )
                 except VectorIndexError as exc:
+                    vector_state = "failed"
                     warnings.append(str(exc))
                 else:
                     semantic_items = semantic.items
@@ -623,6 +636,9 @@ class RetrievalService:
             rerank_input_chars=rerank_input_chars,
             query_plan=query_plan,
         )
+        if workspace_path is not None:
+            health.workspace_state = "scoped" if scoped_source_ids else "no_index"
+        health.vector_state = "found" if semantic_items else vector_state
         warnings.extend(health.reasons)
         mode = {
             "a": "a_lexical_catalog",

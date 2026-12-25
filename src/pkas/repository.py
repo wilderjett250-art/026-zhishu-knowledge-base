@@ -653,11 +653,18 @@ class Repository:
             ).fetchone()
         return dict(row) if row else None
 
-    def source_ids_for_workspace(self, workspace_path: str) -> list[str]:
+    def source_ids_for_workspace(
+        self, workspace_path: str, *, domain: str | None = None, include_restricted: bool = False
+    ) -> list[str]:
         """Return indexed source IDs belonging to one authorized project scope."""
         scope_sql, scope_params = self._workspace_scope_sql(workspace_path)
         if not scope_sql:
             return []
+        if not include_restricted:
+            scope_sql += " AND s.privacy <> 'restricted'"
+        if domain:
+            scope_sql += " AND s.domain = ?"
+            scope_params.append(domain)
         with self.database.connect() as connection:
             rows = connection.execute(
                 f"""
@@ -1303,8 +1310,10 @@ class Repository:
         keeps a similarly named project in another directory from satisfying a
         project-specific question.
         """
-        if not workspace_path or not str(workspace_path).strip():
+        if workspace_path is None:
             return "", []
+        if not str(workspace_path).strip():
+            return "1 = 0", []
         try:
             normalized = str(Path(workspace_path).expanduser().resolve(strict=False))
         except (OSError, RuntimeError, ValueError):
@@ -1317,10 +1326,12 @@ class Repository:
             f"lower(replace(COALESCE(json_extract({alias}.metadata_json, '$.cwd'), ''), "
             "'/', char(92)))"
         )
+        # Directory names are literals, not SQL LIKE expressions (e.g. a_b and a%b).
+        prefix = normalized + "\\"
         return (
-            f"(({original} = ? OR {original} LIKE ?) "
-            f"OR ({cwd} = ? OR {cwd} LIKE ?))",
-            [normalized, normalized + "\\%", normalized, normalized + "\\%"],
+            f"(({original} = ? OR instr({original}, ?) = 1) "
+            f"OR ({cwd} = ? OR instr({cwd}, ?) = 1))",
+            [normalized, prefix, normalized, prefix],
         )
 
     def _search_exact_source_name(
