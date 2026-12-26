@@ -8,6 +8,7 @@ import re
 from pathlib import Path, PureWindowsPath
 
 from pkas.knowledge_graph import normal
+from pkas.practices import opinion_reader
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS project(
@@ -242,6 +243,16 @@ def refresh_projects(db, vocab, scope, library):
                     )
                 ),
             )
+    # Reuse existing body-backed pointers (including pre-upgrade members).
+    # Non-technical subjects are never upgraded to adoption by a nearby verb.
+    subjects = set(vocab.names) - vocab.roots - keys - {
+        "computer_science", "application_programming_interface", "software_delivery"
+    }
+    db.execute("""
+        INSERT OR IGNORE INTO signal
+        SELECT m.source,m.chunk,m.stamp,m.topic,'mention',NULL
+        FROM mention m JOIN member p ON p.source=m.source
+        WHERE m.topic IN (SELECT value FROM json_each(?))""", (json.dumps(sorted(subjects)),))
     db.execute("DELETE FROM history_card")
     if library:
         db.execute("""INSERT INTO history_card SELECT uid,digest,project FROM library.practices
@@ -253,7 +264,7 @@ INTENT = re.compile(r"项目|决策|选型|经验|技术栈|复盘|技术路线|
 NOISE = re.compile(
     r"历史经验|项目经验|技术决策|技术选型|技术栈|技术路线|经验|项目|决策|选型|"
     r"为什么选择|为什么选|为什么用|我之前|过去|以前|复盘|方案|历史|用过|使用了|用了|"
-    r"采用了|依赖|有哪些|哪些|相关|查找|关于|[的和与、？?，,\s]"
+    r"提到了|提到|涉及到|涉及|采用了|依赖|有哪些|哪些|相关|查找|关于|[的和与、？?，,\s]"
 )
 
 
@@ -274,8 +285,10 @@ def intent(query, labels, vocab):
 
 def history(db, label, topics, allow_related, limit):
     links = []
+    opinion = opinion_reader(db, attached=True)
     for row in db.execute("""
-        SELECT h.uid,h.label,p.title,p.kind,p.reviewed,p.privacy,
+        SELECT h.uid,h.label,p.title,p.kind,p.reviewed,p.privacy,p.digest,
+               json_extract(p.payload,'$.basis') AS basis,
                group_concat(t.topic) AS tags
         FROM history_card h JOIN library.practices p ON p.uid=h.uid AND p.digest=h.digest
         LEFT JOIN practice t ON t.uid=h.uid AND t.digest=h.digest
@@ -284,9 +297,16 @@ def history(db, label, topics, allow_related, limit):
         GROUP BY h.uid ORDER BY p.reviewed DESC,h.uid"""):
         same = label and normal(row["label"]) == label
         shared = topics.intersection((row["tags"] or "").split(","))
-        if same or (allow_related and shared):
+        if label and not same:
+            continue
+        if (same and not topics) or (allow_related and topics and shared == topics):
+            feedback = opinion(row["uid"], row["digest"])
+            if feedback["reuse"] == "avoid" and not same:
+                continue
             links.append(
                 dict(
+                    feedback=feedback,
+                    basis=row["basis"],
                     project=row["label"],
                     card_uid=row["uid"],
                     kind=row["kind"],
@@ -432,7 +452,7 @@ def navigate(db, repo, query, workspace, limit, vocab, scope, library, notes):
         if x["relation"] not in {"proposal", "excluded"}
         for t in (x["topics"] if "topics" in x else [x["topic"]])
     }
-    cards = history(db, label, related, True, limit)
+    cards = history(db, label, topics if label else related, True, limit)
     if experience:
         return (cards + docs)[:limit]
     return (docs[: max(1, limit - 1)] + cards)[:limit] if cards else docs

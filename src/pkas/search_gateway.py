@@ -27,6 +27,7 @@ class UnifiedSearchRequest(BaseModel):
     rerank_mode: Literal["auto", "never", "always"] = "auto"
     expand_parent: bool = True
     retrieval_mode: Literal["a", "b", "ab"] = "ab"
+    practice_mode: Literal["auto", "on", "off"] = "auto"
     subject: str | None = Field(default=None, min_length=1, max_length=120)
     claims: list[CitedClaim] | None = Field(default=None, min_length=1, max_length=30)
 
@@ -133,12 +134,25 @@ def unified_search(system, request: UnifiedSearchRequest) -> dict:
         warnings.append("候选未提供可引用原文。请核对来源、正文与对象限定，勿据此断言。")
     if request.claims and grounding["verification"]["rejected"]:
         warnings.append("已移除无原文支持或存在冲突的断言。")
+    projects = (getattr(response, "project_links", []) if "files" in request.scopes
+                and not request.subject and not request.claims else [])
+    if (request.practice_mode == "off" or request.scopes != ["files"]
+            or request.include_restricted or request.workspace_path is not None):
+        projects = [row for row in projects if "card_uid" not in row]
+    from pkas.practice_context import related
+    links, state = [], "not_requested"
+    root = getattr(getattr(system, "settings", None), "data_root", None)
+    if root is not None:
+        try:
+            links, state = related(root, request, projects)
+        except (sqlite3.Error, OSError, RuntimeError, ValueError, KeyError):
+            state = "failed"
+            warnings.append("经验关联暂不可用，已保留原文结果。")
     return {
         "grounding": grounding,
-        "project_links": (
-            getattr(response, "project_links", []) if "files" in request.scopes
-            and not request.subject and not request.claims else []
-        ),
+        "project_links": projects,
+        "practice_links": links,
+        "practice_state": state,
         "contract": "pkas.search.v1",
         "mode": mode,
         "health": health,

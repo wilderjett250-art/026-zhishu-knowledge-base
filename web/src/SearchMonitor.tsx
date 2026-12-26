@@ -7,7 +7,7 @@ type Run = { at: string; ms: number; version: string; checks: Record<string, boo
 type Row = { name: string; found: number; empty: number; warning: number; error: number; seen: string; ms: number };
 type Report = Health & { tools: Row[]; history: Run[]; signals: { rules: boolean | null; skill: boolean | null;
   assets: boolean | null; last_skill?: string; unavailable?: boolean }; version: string };
-const names: Record<string,string> = {search_knowledge: "文档与会话",search_experience: "开发经验",search_solutions: "优秀方案",search_ui_assets: "UI 素材"};
+const names: Record<string,string> = {search_knowledge: "文档与会话",search_experience: "开发经验",search_solutions: "方案参考",search_ui_assets: "UI 素材"};
 const instructions: Record<string,[string,string]> = {
   trace:["来源回读","检查文档编号和原文关联"], fallback:["全文回退","检查语义不可用时的全文检索"],
   catalog:["目录增量","检查文件变更识别和目录边界"], chat:["消息去重与隔离","检查重复入库和访问范围"],

@@ -130,6 +130,9 @@ def envelope(
         "retrieval_mode: ab=混合（默认），a=文字，b=向量；limit 1–50。"
         "查询“项目名 的技术决策/历史经验”或“哪些项目用过 技术名”时，"
         "retrieval.project_links 为导航线索，非采纳、上线或完成证明；只引用 grounding.evidence。"
+        "practice_mode=auto 按任务补充本地经验和方案，on 主动查询，off 关闭。仅限非受限的"
+        "文件混合检索（无项目路径、对象或断言）。practice_links 只作参考，"
+        "feedback.state=approved 才代表明确认可，partial 只认可 scope，不能推及整条。"
         "默认只查文件，不混入Codex任务请求；scopes可显式加入chats，聊天先查本地全文，"
         "明确包含受限资料时再查受控的会话摘要向量。"
         "默认不返回 restricted 资料；包含受限资料不改变云端处理授权。"
@@ -155,6 +158,7 @@ def search_knowledge(
     subject: str | None = None,
     claims: list[CitedClaim] | None = None,
     retrieval_mode: Literal["a", "b", "ab"] = "ab",
+    practice_mode: Literal["auto", "on", "off"] = "auto",
 ) -> dict[str, Any]:
     response = unified_search(
         system(),
@@ -164,6 +168,7 @@ def search_knowledge(
             subject=subject,
             claims=claims,
             retrieval_mode=retrieval_mode,
+            practice_mode=practice_mode,
             domain=domain,
             limit=max(1, min(limit, 50)),
             include_restricted=include_restricted,
@@ -173,6 +178,8 @@ def search_knowledge(
         ),
     )
     summary = f"找到 {len(response['results'])} 条带来源的知识片段（{response['mode']}）"
+    if response.get("practice_links"):
+        summary += f"；另有 {len(response['practice_links'])} 条经验或方案线索（不作引文）"
     if claims:
         summary = response["grounding"]["verification"]["answer"]
     result = envelope(
@@ -980,7 +987,8 @@ def _practice_search(kind, query, project, limit, include_restricted, semantic):
 
 @mcp.tool(
     description="按问题、报错、关键词查已收录开发经验。项目名精确过滤；受限条目须明确授权。"
-    "前端交互或表格交付可按现象搜索。semantic 默认关闭，开启时仅尝试本机模型。"
+    "前端交互或表格交付可按现象搜索。默认尝试本机语义，semantic=false 关闭。"
+    "收录不代表认可；核对 feedback.reuse，avoid 表示拒绝，scope_only 仅限明确范围。"
     "basis=feedback 是反馈，experiment 才是实验记录；详情用 uid 读取。",
     annotations=READ_ONLY_TOOL,
 )
@@ -990,14 +998,14 @@ def search_experience(
     project: str | None = None,
     limit: int = 6,
     include_restricted: bool = False,
-    semantic: bool = False,
+    semantic: bool = True,
 ) -> dict[str, Any]:
     return _practice_search("experience", query, project, limit, include_restricted, semantic)
 
 
 @mcp.tool(
-    description="按用途检索已收录优秀方案、开源参考及可复用成品，核对版本、许可和局限。"
-    "如动效、配色或技术选型；project 精确匹配，semantic 默认关闭，使用 uid 查详情。",
+    description="按用途检索方案、开源参考及成品，核对版本、许可和局限。收录不代表认可。"
+    "如动效、配色或技术选型；project 精确匹配，默认尝试本机语义，使用 uid 查详情。",
     annotations=READ_ONLY_TOOL,
 )
 @observe_tool
@@ -1006,7 +1014,7 @@ def search_solutions(
     project: str | None = None,
     limit: int = 6,
     include_restricted: bool = False,
-    semantic: bool = False,
+    semantic: bool = True,
 ) -> dict[str, Any]:
     return _practice_search("solution", query, project, limit, include_restricted, semantic)
 
@@ -1041,7 +1049,7 @@ def propose_experience(item: Practice, confirmed: bool = False) -> dict[str, Any
 
 
 @mcp.tool(
-    description="用户确认后提交优秀方案草稿。开源参考写清仓库、版本、许可和不适用场景，"
+    description="用户确认后提交方案草稿。开源参考写清仓库、版本、许可和不适用场景，"
     "不得自动发布或执行。",
     annotations=ADDITIVE_IDEMPOTENT_TOOL,
 )

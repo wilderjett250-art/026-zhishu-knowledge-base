@@ -71,6 +71,12 @@ def _refresh_topics(root: Path, report: dict[str, Any]) -> None:
         stats = refresh(root)
         report["topic_graph"] = dict(topic_graph_updated=1, topic_graph_changed=stats["changed"],
                                      topic_graph_sources=stats["linked_sources"])
+        if "practice_vector" in stats:
+            report["topic_graph"].update(practice_vectors=stats["practice_vector"],
+                                         practice_encoded=stats["practice_encoded"])
+            if stats["practice_vector_state"] == "failed":
+                report["topic_graph"]["practice_vector_failed"] = 1
+                report["topic_error"] = "PracticeVectorRefreshFailed"
     except Exception as exc:
         report["topic_graph"] = {"topic_graph_failed": 1}
         report["topic_error"] = type(exc).__name__

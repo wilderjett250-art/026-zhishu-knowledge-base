@@ -2,6 +2,16 @@
   "project": "知域",
   "decisions": [
     {
+      "version": "0.1.40",
+      "date": "2026-12-26",
+      "line": 25,
+      "topics": [
+        "hybrid_search"
+      ],
+      "decision": "把经验收录与用户评价分开，评价只对当前版本生效，未表态不视为认可。",
+      "sha256": "f94e7cc59e818d816e9ed03b6e68a0c90cf83af5810d9b6d6ca63b8dd0bd3eaa"
+    },
+    {
       "version": "0.1.38",
       "date": "2026-12-26",
       "line": 5,

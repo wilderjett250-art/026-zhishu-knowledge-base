@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from pkas.practice_seed import reference_cards
 from pkas.practice_vectors import sync_practices
-from pkas.practices import Kind, Practice, PracticeLibrary, Stage
+from pkas.practices import Kind, Opinion, Practice, PracticeLibrary, Stage
 from pkas.summary_routes import local_only
 
 
@@ -112,6 +112,26 @@ def review(uid: str, action: Review, store: PracticeLibrary = local_store):
         raise HTTPException(409, str(exc)) from exc
 
 
+class Rating(BaseModel):
+    state: Opinion
+    revision: int = Field(ge=0)
+    scope: str = Field("", max_length=200)
+
+
+@router.post("/opinion/{uid}")
+def rate(uid: str, action: Rating, request: Request, store: PracticeLibrary = local_store):
+    # Management only: no counterpart in MCP. Browser form posts cannot set JSON.
+    origin = request.headers.get("origin")
+    if origin and urlsplit(origin).netloc != request.url.netloc:
+        raise HTTPException(403, "请在本机管理页操作")
+    if request.headers.get("content-type", "").split(";")[0] != "application/json":
+        raise HTTPException(415, "需要 JSON")
+    try:
+        return _result(store.rate(uid, **action.model_dump()))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.post("/references/install")
 def install(store: PracticeLibrary = local_store):
     return _result(store.install(reference_cards()))
@@ -123,5 +143,5 @@ def sync(request: Request, store: PracticeLibrary = local_store):
         return _result(sync_practices(request.app.state.system))
     except Exception as exc:
         raise HTTPException(
-            409, "需要已就绪的本地向量模型和本地 Qdrant，全文检索仍可使用。"
+            409, "请检查本机模型及索引路径，或配置本地模型服务和 Qdrant。全文检索仍可使用。"
         ) from exc

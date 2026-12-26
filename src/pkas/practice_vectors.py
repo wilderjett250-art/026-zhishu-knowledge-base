@@ -29,6 +29,15 @@ def _target(system):
 
 
 def sync_practices(system):
+    from pkas.graph_store import refresh
+    from pkas.practice_context import _model
+
+    root = practice_root(system.settings.data_root)
+    if _model(root):
+        stats = refresh(root)
+        if stats["practice_vector_state"] != "ready":
+            raise ValueError("Local practice vectors unavailable")
+        return stats["practice_vector"]
     from qdrant_client import models
 
     idx, name = _target(system)
@@ -95,6 +104,14 @@ def lookup(system, kind: Kind, query, *, project=None, limit=8, restricted=False
     note = None
     if semantic and query.strip() and not restricted:
         try:
+            from pkas.practice_context import _model, nearest
+
+            root = practice_root(system.settings.data_root)
+            if _model(root):
+                ids = nearest(root, query, project)[kind]
+                return PracticeLibrary(root).search(
+                    kind, query, project=project, limit=limit, vector_ids=ids
+                ), None
             from qdrant_client import models
 
             idx, name = _target(system)

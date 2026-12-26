@@ -18,6 +18,36 @@ from pkas.repository import utc_now
 Kind = Literal["experience", "solution"]
 Stage = Literal["candidate", "published", "retired", "rejected"]
 Basis = Literal["feedback", "experiment", "reference", "inference"]
+Opinion = Literal["unknown", "approved", "partial", "rejected"]
+REUSE = {
+    "unknown": "reference",
+    "approved": "eligible",
+    "partial": "scope_only",
+    "rejected": "avoid",
+}
+
+
+def opinion_reader(db, *, attached=False):
+    """Read exact-version decisions, including from pre-feedback libraries."""
+    prefix = "library." if attached else ""
+    exists = db.execute(
+        f"SELECT 1 FROM {prefix}sqlite_master WHERE type='table' AND name='practice_opinion'"
+    ).fetchone()
+
+    def read(uid, digest):
+        row = None
+        if exists:
+            row = db.execute(
+                f"SELECT state,scope,revision,updated FROM {prefix}practice_opinion "
+                "WHERE uid=? AND digest=?",
+                (uid, digest),
+            ).fetchone()
+        state, scope, revision, updated = row or ("unknown", "", 0, None)
+        return dict(
+            state=state, scope=scope, revision=revision, updated=updated, reuse=REUSE[state]
+        )
+
+    return read
 
 
 class Practice(BaseModel):
@@ -70,6 +100,11 @@ CREATE TABLE IF NOT EXISTS practices (
  title TEXT NOT NULL, terms TEXT NOT NULL, body TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS active_case ON practices(identity) WHERE stage='published';
+CREATE TABLE IF NOT EXISTS practice_opinion(
+ uid TEXT PRIMARY KEY REFERENCES practices(uid), digest TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('unknown','approved','partial','rejected')),
+ scope TEXT NOT NULL, revision INTEGER NOT NULL, updated TEXT NOT NULL
+);
 CREATE UNIQUE INDEX IF NOT EXISTS unique_draft ON practices(identity,digest)
  WHERE stage='candidate';
 CREATE INDEX IF NOT EXISTS by_stage ON practices(kind,stage,project);
@@ -251,13 +286,37 @@ class PracticeLibrary:
             )
             return {"uid": uid, "stage": stage}
 
+    def rate(self, uid: str, state: Opinion, scope: str, revision: int):
+        scope = scope.strip()
+        if (
+            state not in REUSE
+            or len(scope) > 200
+            or _sensitive(scope)
+            or bool(scope) != (state == "partial")
+        ):
+            raise ValueError("仅部分认可时填写适用范围，请勿填写敏感信息")
+        with self._db(write=True) as db:
+            row = db.execute(
+                "SELECT digest FROM practices WHERE uid=? AND stage='published'", (uid,)
+            ).fetchone()
+            if not row or opinion_reader(db)(uid, row[0])["revision"] != revision:
+                raise ValueError("条目或评价已更新，请刷新后确认")
+            db.execute(
+                """INSERT INTO practice_opinion VALUES(?,?,?,?,?,?)
+                ON CONFLICT(uid) DO UPDATE SET state=excluded.state,scope=excluded.scope,
+                revision=excluded.revision,updated=excluded.updated""",
+                (uid, row[0], state, scope, revision + 1, utc_now()),
+            )
+            return opinion_reader(db)(uid, row[0])
+
     @staticmethod
-    def _card(row, *, detail=False):
+    def _card(row, opinion, *, detail=False):
         card = json.loads(row["payload"])
         if not detail:
             card.pop("method")
         return {
             **card,
+            "feedback": opinion(row["uid"], row["digest"]),
             **{k: row[k] for k in ("uid", "kind", "stage", "created", "reviewed", "previous")},
         }
 
@@ -272,7 +331,7 @@ class PracticeLibrary:
                 or (row["privacy"] == "restricted" and not restricted)
             ):
                 return None
-            result = self._card(row, detail=True)
+            result = self._card(row, opinion_reader(db), detail=True)
             if review:
                 result["reason"] = row["reason"]
             return result
@@ -299,7 +358,7 @@ class PracticeLibrary:
 
     def search(
         self,
-        kind: Kind,
+        kind: Kind | None,
         query: str,
         *,
         project: str | None = None,
@@ -316,8 +375,11 @@ class PracticeLibrary:
             return []
         cap = min(100, max(1, limit))
         offset = max(0, offset)
-        filters = ["p.kind=?", "p.stage=?"]
-        args = [kind, stage]
+        filters = ["p.stage=?"]
+        args = [stage]
+        if kind is not None:
+            filters.append("p.kind=?")
+            args.append(kind)
         if project:
             filters.append("p.project=?")
             args.append(project)
@@ -325,13 +387,14 @@ class PracticeLibrary:
             filters.append("p.privacy<>'restricted'")
         allowed = " AND ".join(filters)
         with self._db() as db:
+            opinion = opinion_reader(db)
             if not tokens:
                 rows = db.execute(
                     f"SELECT p.* FROM practices p WHERE {allowed} "
                     "ORDER BY p.created DESC,p.id DESC LIMIT ? OFFSET ?",
                     (*args, cap, offset),
                 )
-                return [self._card(row) for row in rows]
+                return [self._card(row, opinion) for row in rows]
             # Search the complete published set, before any time/limit cut.
             long = [t for t in tokens if len(t) >= 3]
             short = [t for t in tokens if len(t) < 3]
@@ -348,6 +411,7 @@ class PracticeLibrary:
             graph = {}
             if stage == "published":
                 from pkas.graph_store import practice_candidates
+
                 try:
                     graph = practice_candidates(self.path.parent.parent, query)
                 except (sqlite3.Error, ValueError, OSError, RuntimeError):
@@ -399,11 +463,13 @@ class PracticeLibrary:
             scored = []
             for pos, (weight, row) in enumerate(ordered, 1):
                 v = ranks.get(row["uid"])
-                score = (1 / (30 + pos) if weight else 0) + (1 / (30 + v) if v else 0)
+                # Short task lists: a strong semantic neighbour should outrank
+                # a weak overlap near the tail of two candidate lists.
+                score = (1 / (5 + pos) if weight else 0) + (1.15 / (5 + v) if v else 0)
                 topic = graph.get(row["uid"])
                 if topic and topic[0] == row["digest"] and row["privacy"] != "restricted":
-                    score += (0.6 if topic[1] else 0.8) / 31
+                    score += (0.6 if topic[1] else 0.8) / 6
                 if score:
                     scored.append((score, row))
             scored.sort(key=lambda x: x[0], reverse=True)
-            return [self._card(row) for _, row in scored[offset : offset + cap]]
+            return [self._card(row, opinion) for _, row in scored[offset : offset + cap]]

@@ -14,6 +14,7 @@ from unittest.mock import patch
 from compare_topic_graph import BANK, SAMPLE, ReplayIndex, Repository, digest, readonly
 
 import pkas.retrieval as engine
+from pkas.search_gateway import UnifiedSearchRequest, unified_search
 
 
 def summary(rows):
@@ -35,7 +36,7 @@ def summary(rows):
     )
 
 
-def run(path, cache, live_counts=False):
+def run(path, cache, live_counts=False, unified=False):
     data = json.loads(cache.read_text(encoding="utf8"))
     repo = Repository(SimpleNamespace(path=path, connect=lambda: readonly(path)), initialize=False)
     index = ReplayIndex(repo, path.parent.parent)
@@ -90,14 +91,28 @@ def run(path, cache, live_counts=False):
             svc = engine.RetrievalService(repo, index)
             phases.clear()
             start = time.perf_counter()
-            out = svc.search(
-                row[1],
+            params = dict(
                 domain="work",
                 limit=5,
                 expand_parent=False,
                 rerank_mode="never",
                 retrieval_mode="ab",
             )
+            if unified:
+                system = SimpleNamespace(
+                    settings=index.settings, repository=repo, retrieval=svc
+                )
+                reply = unified_search(system, UnifiedSearchRequest(query=row[1], **params))
+                if reply["practice_state"] == "failed":
+                    raise RuntimeError("Practice lookup failed")
+                out = SimpleNamespace(
+                    health=SimpleNamespace(**reply["health"]),
+                    results=reply["results"], warnings=reply["warnings"],
+                )
+                phases["practice_queries"] = int(reply["practice_state"] == "local_hybrid")
+                phases["practice_hits"] = len(reply["practice_links"])
+            else:
+                out = svc.search(row[1], **params)
             ms = 1000 * (time.perf_counter() - start)
             if (
                 not expected
@@ -124,6 +139,7 @@ def run(path, cache, live_counts=False):
         cache=hashlib.sha256(cache.read_bytes()).hexdigest(),
         bank=data["bank"],
         live_counts=live_counts,
+        unified=unified,
         rows=rows,
     )
 
@@ -133,13 +149,14 @@ if __name__ == "__main__":
     for option in ["--database", "--cache", "--output"]:
         p.add_argument(option, type=Path, required=True)
     p.add_argument("--baseline", type=Path)
+    p.add_argument("--unified", action="store_true", help="Include evidence and practice routing")
     p.add_argument(
         "--live-counts",
         action="store_true",
         help="Include local SQLite coverage checks; vector hits still use fixed scores.",
     )
     args = p.parse_args()
-    result = run(args.database.resolve(), args.cache, args.live_counts)
+    result = run(args.database.resolve(), args.cache, args.live_counts, args.unified)
     if args.baseline:
         old = json.loads(args.baseline.read_text(encoding="utf8"))
         if old["cache"] != result["cache"]:

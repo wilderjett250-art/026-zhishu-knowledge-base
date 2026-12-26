@@ -8,7 +8,7 @@ from contextlib import closing, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
-from pkas import project_links
+from pkas import practice_context, project_links
 from pkas.knowledge_graph import VERSION, vocabulary
 from pkas.practices import practice_root
 
@@ -109,7 +109,7 @@ def refresh(root):
     with closing(sqlite3.connect(path.as_uri() + "?mode=rwc", uri=True, timeout=5)) as db:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA trusted_schema=OFF")
-        db.executescript(SCHEMA + project_links.SCHEMA)
+        db.executescript(SCHEMA + project_links.SCHEMA + practice_context.SCHEMA)
         _attach(db, root / "index/pkas.sqlite", "facts")
         with db:
             # Serialize writers on the projection only. A failed build rolls back all links.
@@ -123,6 +123,13 @@ def refresh(root):
             library = root / "practices/library.sqlite"
             _practices(db, vocab, library)
             project_changes = project_links.refresh_projects(db, vocab, SCOPE, library.is_file())
+            db.execute("SAVEPOINT local_vectors")
+            try:
+                state, encoded = practice_context.refresh_vectors(db, root, library.is_file())
+            except Exception:
+                db.execute("ROLLBACK TO local_vectors")
+                state, encoded = "failed", 0
+            db.execute("RELEASE local_vectors")
             if db.execute("PRAGMA main.foreign_key_check").fetchone():
                 raise ValueError("Dangling graph edge")
             stats = {
@@ -139,9 +146,12 @@ def refresh(root):
                     "member",
                     "signal",
                     "history_card",
+                    "practice_vector",
                 )
             }
             stats["project_changes"] = project_changes
+            stats["practice_vector_state"] = state
+            stats["practice_encoded"] = encoded
             stats["linked_sources"] = db.execute(
                 "SELECT count(distinct source) FROM mention"
             ).fetchone()[0]

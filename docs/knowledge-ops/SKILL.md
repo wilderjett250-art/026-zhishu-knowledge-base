@@ -11,6 +11,9 @@ metadata:
 
 ## 先选证据，再执行任务
 
+- 同时查工作文档和相关做法时，先用 search_knowledge 的文件混合检索。practice_mode=auto 按问题补充经验，on 主动查，off 关闭。project_links 用于定位，practice_links 用于比较适用条件，二者均不是事实凭证。
+- 先看 feedback.state。unknown（或缺少评价）只作参考；partial 只认可 scope 写明的部分；rejected 不复用；approved 只针对当前版本。收录、复用次数、实验通过、资料出处均不代表用户满意。不要替用户评价。
+
 - 追项目要求、原话或决定：用 search_knowledge，默认只查 files。限定 workspace_path 或 subject，明确要求会话才加 chats；受限范围必须另有明确授权。查文件名用 locate_local_files。目录和分数只是线索，核对原文、时间、项目和版本；保留来源编号与定位。个人事实用 claims 复查，仅引用已接受的证据。旧记录不能证明现状。
 - 修复反复出现的问题：用现象和稳定错误词查 search_experience。选型、参考实现用 search_solutions。先取少量候选，使用 get_solution_detail 核对适用条件、反例、许可和复验办法。反馈不等于实验，仍要复验当前产物。
 - 前端设计：先查交互经验、动效方案。需要素材时使用 search_ui_assets 按用途或名称找可用项；核对文件、许可，压缩包目录只作线索。只读文字索引，不上传图片。再用平台专项实现。首屏主操作明确，关键状态有可打断的动效，进度来自真实状态，减弱动态时保留文字反馈。实测慢响应、返回和失败重试，再检查视觉细节。用字号、留白和表面明暗区分主任务、分组、细节；主色指向可操作项，告警和失败有独立的语义色与文字。宽窄屏都应看得出主次。

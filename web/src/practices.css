@@ -22,6 +22,15 @@
 .practice-desk small, .practice-desk dt { color: #90b0c4; font-size: 13px; }
 .practice-desk .pd-method { background: #0c292e; border-left: 3px solid #40cec0; padding: 12px 16px; }
 .practice-desk .pd-method p { margin-bottom: 0; white-space: pre-wrap; }
+.practice-desk .pd-opinion { margin-block: 1rem; padding-block: 1rem; border-block: 1px solid #355366; }
+.practice-desk .pd-opinion input { flex: 1 1 16rem; }
+.practice-desk .pd-opinion [role=status] { color: #83e7de; }
+.practice-desk :focus-visible { outline: 2px solid #83e7de; outline-offset: 2px; }
+.practice-desk :is(button,select) { touch-action: manipulation; }
+@media (prefers-reduced-motion: no-preference) {
+  .practice-desk .pd-opinion input { animation: pd-enter 150ms ease-out; }
+  @keyframes pd-enter { from { opacity: 0; transform: translateY(-4px); } }
+}
 .practice-desk dl > div { display: grid; grid-template-columns: 78px minmax(0,1fr); border-bottom: 1px solid var(--line); padding: 9px 0; }
 .practice-desk dd { margin: 0; }
 .practice-desk summary { color: #83e7de; }

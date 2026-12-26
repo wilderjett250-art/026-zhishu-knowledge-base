@@ -92,19 +92,28 @@ def exercise(root: Path):
         ]:
             item = card.model_copy(update={"title": title, "project": "sample"})
             uid = lib.propose(kind, item)["uid"]
-            before = search(title)
+            # The isolated fixture has no model. Verify lexical visibility and
+            # semantic fallback independently rather than treating warnings as misses.
+            before = search(title, semantic=False)
             lib.review(uid, "publish", "isolated sample")
-            after = search(title)
+            after = search(title, semantic=False)
+            fallback_card = search(title, semantic=True)
             result[kind] = bool(
                 before["status"] == "success"
                 and not before["data"]
+                and after["status"] == "success"
+                and fallback_card["status"] == "warning"
+                and fallback_card["data"] == after["data"]
                 and after["data"]
                 and after["data"][0]["uid"] == uid
             )
         hidden = card.model_copy(update={"title": "未授权样本", "privacy": "restricted"})
         lib.review(lib.propose("experience", hidden)["uid"], "publish", "isolated sample")
-        check = server.search_experience("未授权样本")
-        result["visibility"] = check["status"] == "success" and not check["data"]
+        check = server.search_experience("未授权样本", semantic=False)
+        fallback_check = server.search_experience("未授权样本", semantic=True)
+        result["visibility"] = (check["status"] == "success" and not check["data"]
+                                and fallback_check["status"] == "warning"
+                                and not fallback_check["data"])
 
         content = b"<svg/>"
         (root / "test.svg").write_bytes(content)

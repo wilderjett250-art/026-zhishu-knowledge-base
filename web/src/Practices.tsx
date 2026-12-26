@@ -3,11 +3,14 @@ import { api, post } from "./api";
 import "./practices.css";
 
 const base = "/api/practices";
-const kinds = { experience: "开发经验", solution: "优秀方案" };
+const kinds = { experience: "开发经验", solution: "方案参考" };
+const opinions = { unknown: "未评价", approved: "认可", partial: "部分认可", rejected: "不认可" };
+type Feedback = { state: keyof typeof opinions; scope: string; revision: number };
 const stages = { published: "已收录", candidate: "待审核", retired: "已停用", rejected: "未采用" };
 const basis = { experiment: "实验记录", feedback: "用户反馈", reference: "资料参考", inference: "推断" };
 const confidence = { high: "高", medium: "中", low: "低" };
 type Entry = {
+  feedback: Feedback;
   uid: string; title: string; project: string; basis: keyof typeof basis; tags: string[];
   problem: string; method: string; benefit: string; check: string; observation: string;
   boundary: string; reason?: string; source: string; version: string; license: string;
@@ -15,9 +18,52 @@ type Entry = {
 };
 type Page = { rows: Entry[]; more: boolean };
 
+function Opinion({ entry, saved }: { entry: Entry; saved: (feedback: Feedback) => void }) {
+  const [state, setState] = useState(entry.feedback.state);
+  const [scope, setScope] = useState(entry.feedback.scope);
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const partial = state === "partial";
+  const text = partial ? scope.trim() : "";
+  const unchanged = state === entry.feedback.state && text === entry.feedback.scope;
+  return <form className="pd-opinion" onSubmit={async e => {
+    e.preventDefault();
+    if (pending || unchanged) return;
+    setNotice(""); setError("");
+    if (partial && !text) { setError("请写明认可的部分。"); return; }
+    setPending(true);
+    try {
+      const { data } = await post<Feedback>(base + "/opinion/" + entry.uid, {
+        state, scope: text, revision: entry.feedback.revision,
+      });
+      saved(data); setNotice(state === "unknown" ? "已撤销评价" : "评价已保存");
+    } catch (err) { setError((err as Error).message); }
+    finally { setPending(false); }
+  }}>
+    <strong>我的评价 · {opinions[entry.feedback.state]}</strong>
+    <p>{entry.feedback.state === "partial" ? "仅认可：" + entry.feedback.scope
+      : entry.feedback.state === "rejected" ? "不再作为跨项目参考。"
+      : "只对当前版本生效。收录不代表认可，选“未评价”可撤销。"}</p>
+    <div className="pd-line">
+      <select aria-label="对当前版本的评价" name="opinion" value={state} disabled={pending}
+        onChange={e => {setState(e.target.value as Feedback["state"]);setNotice("");setError("");}}>
+        {Object.entries(opinions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </select>
+      {partial && <input required pattern=".*\S.*" name="scope" autoComplete="off"
+        aria-label="仅认可的部分" placeholder="例如：仅认可筛选布局…" maxLength={200}
+        value={scope} disabled={pending} onChange={e => {setScope(e.target.value);setNotice("");setError("");}}/>}
+      <button disabled={pending || unchanged}>{pending ? "保存中…" : state === "unknown" ? "撤销评价" : "保存评价"}</button>
+      <span role="status">{notice}</span>
+    </div>
+    {error && <p role="alert">{error} 请刷新列表后重试。</p>}
+  </form>;
+}
+
 export default function Practices({ refreshKey }: { refreshKey: number }) {
   const [filter, setFilter] = useState({ kind: "experience", stage: "published", q: "", restricted: false, offset: 0 });
   const [page, setPage] = useState<Page>();
+  const [loaded, setLoaded] = useState(0);
   const [picked, setPicked] = useState("");
   const [entry, setEntry] = useState<Entry>();
   const [reason, setReason] = useState("");
@@ -34,6 +80,7 @@ export default function Practices({ refreshKey }: { refreshKey: number }) {
     post<Page>(base + "/search", filter).then(({ data }) => {
       if (!current) return;
       setPage(data); setPicked(data.rows[0]?.uid || ""); setEntry(undefined);
+      setLoaded(n => n + 1);
     }).catch(e => { if (current) { setError(e.message); setPage(undefined); setEntry(undefined); } });
     return () => { current = false; };
   }, [filter, refreshKey]);
@@ -48,7 +95,7 @@ export default function Practices({ refreshKey }: { refreshKey: number }) {
       }).catch(e => { if (current) setError(e.message); });
     }
     return () => { current = false; };
-  }, [picked, page, filter.restricted]);
+  }, [picked, filter.restricted, loaded]);
 
   async function act(action: string) {
     setError(""); setMessage(""); setBusy(true);
@@ -88,7 +135,7 @@ export default function Practices({ refreshKey }: { refreshKey: number }) {
     <div className="pd-grid">
       <div className="pd-list">
         {page?.rows.map(r => <button key={r.uid} aria-pressed={picked === r.uid} onClick={() => setPicked(r.uid)}>
-          <small>{basis[r.basis]} · {r.project}</small><strong>{r.title}</strong>
+          <small>{basis[r.basis]} · {r.project} · {opinions[r.feedback.state]}</small><strong>{r.title}</strong>
         </button>)}
         {page && !page.rows.length && <p>没有符合条件的条目。可调整搜索词或切换审核状态。</p>}
         {!page && !error && <p>正在读取本机记录…</p>}
@@ -101,7 +148,12 @@ export default function Practices({ refreshKey }: { refreshKey: number }) {
         <small>{entry.project} · {basis[entry.basis]} · 依据可信度：{confidence[entry.confidence]} · {stages[entry.stage]}{entry.privacy === "restricted" && " · 受限"}</small>
         <h2>{entry.title}</h2>
         <p>{entry.problem}</p>
-        <div className="pd-method"><strong>建议做法</strong><p>{entry.method}</p></div>
+        <div className="pd-method"><strong>原记录中的做法</strong><p>{entry.method}</p></div>
+        {entry.stage === "published" && <Opinion key={entry.uid} entry={entry} saved={feedback => {
+          setEntry(current => current?.uid === entry.uid ? { ...current, feedback } : current);
+          setPage(current => current && ({ ...current, rows: current.rows.map(r =>
+            r.uid === entry.uid ? { ...r, feedback } : r) }));
+        }}/>}
         <dl>{[["预期收益", entry.benefit], ["适用限制", entry.boundary], ["如何验证", entry.check],
           ["已有依据", entry.observation], ["来源", entry.source], ["版本", entry.version],
           ["许可", entry.license], ["标签", entry.tags.join(" · ")], ["审核记录", entry.reason]]
