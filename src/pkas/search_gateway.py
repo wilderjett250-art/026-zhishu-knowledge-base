@@ -135,6 +135,10 @@ def unified_search(system, request: UnifiedSearchRequest) -> dict:
         warnings.append("已移除无原文支持或存在冲突的断言。")
     return {
         "grounding": grounding,
+        "project_links": (
+            getattr(response, "project_links", []) if "files" in request.scopes
+            and not request.subject and not request.claims else []
+        ),
         "contract": "pkas.search.v1",
         "mode": mode,
         "health": health,

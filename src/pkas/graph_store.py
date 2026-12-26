@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
+from pkas import project_links
 from pkas.knowledge_graph import VERSION, vocabulary
 from pkas.practices import practice_root
 
@@ -108,7 +109,7 @@ def refresh(root):
     with closing(sqlite3.connect(path.as_uri() + "?mode=rwc", uri=True, timeout=5)) as db:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA trusted_schema=OFF")
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA + project_links.SCHEMA)
         _attach(db, root / "index/pkas.sqlite", "facts")
         with db:
             # Serialize writers on the projection only. A failed build rolls back all links.
@@ -119,7 +120,9 @@ def refresh(root):
             if db.execute("SELECT value FROM meta WHERE key='version'").fetchone() != (VERSION,):
                 _seed(db, vocab)
             _documents(db, vocab)
-            _practices(db, vocab, root / "practices/library.sqlite")
+            library = root / "practices/library.sqlite"
+            _practices(db, vocab, library)
+            project_changes = project_links.refresh_projects(db, vocab, SCOPE, library.is_file())
             if db.execute("PRAGMA main.foreign_key_check").fetchone():
                 raise ValueError("Dangling graph edge")
             stats = {
@@ -132,8 +135,13 @@ def refresh(root):
                     "changed",
                     "mention",
                     "practice",
+                    "project",
+                    "member",
+                    "signal",
+                    "history_card",
                 )
             }
+            stats["project_changes"] = project_changes
             stats["linked_sources"] = db.execute(
                 "SELECT count(distinct source) FROM mention"
             ).fetchone()[0]
@@ -192,8 +200,12 @@ def search_documents(root, repo, query, domain, workspace, limit, candidates):
         ids = [x["chunk_id"] for x in candidates if x.get("chunk_id")]
         if not ids:
             return [], "not_applicable"
-        extra = " AND m.chunk IN (SELECT value FROM json_each(?))"
-        args = [*args, json.dumps(ids)]
+        # Seek (topic,source,chunk) instead of scanning every mention of a
+        # popular topic when only already-ranked chunks can be annotated.
+        extra = """ AND m.source IN (SELECT value FROM json_each(?))
+                    AND m.chunk IN (SELECT value FROM json_each(?))"""
+        sources = [x["source_id"] for x in candidates if x.get("source_id")]
+        args = [*args, json.dumps(sources), json.dumps(ids)]
     with closing(_reader(root)) as db:
         _attach(db, path, "facts")
         rows = db.execute(
@@ -238,6 +250,27 @@ def search_documents(root, repo, query, domain, workspace, limit, candidates):
         )
         results.append(item)
     return results, "found" if results else "empty"
+
+
+def search_projects(root, repo, query, domain, workspace, limit):
+    if domain not in (None, "work") or not project_links.INTENT.search(query):
+        return []
+    path = practice_root(root) / "index/pkas.sqlite"
+    if getattr(repo.database, "path", None) != path or not graph_path(root).is_file():
+        return []
+    library = practice_root(root) / "practices/library.sqlite"
+    with closing(_reader(root)) as db:
+        _attach(db, path, "facts")
+        cards = workspace is None and library.is_file()
+        if cards:
+            _attach(db, library, "library")
+        notes = []
+        if workspace is None:
+            with suppress(KeyError, TypeError, OSError, ValueError):
+                notes = project_links.release_notes(practice_root(root), query, vocabulary())
+        return project_links.navigate(
+            db, repo, query, workspace, limit, vocabulary(), SCOPE, cards, notes
+        )
 
 
 def practice_candidates(root, query):

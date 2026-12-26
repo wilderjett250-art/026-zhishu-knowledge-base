@@ -1,7 +1,11 @@
 import hashlib
+import sqlite3
+import threading
 import uuid
 import warnings
+import weakref
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from pkas.config import Settings
@@ -63,6 +67,8 @@ class QdrantVectorIndex:
         self.repository = repository
         self.embedding = embedding
         self._client: Any | None = None
+        self._coverage_lock = threading.Lock()
+        self._watch = self._watch_key = self._counts = self._release_watch = None
 
     @property
     def enabled(self) -> bool:
@@ -223,7 +229,48 @@ class QdrantVectorIndex:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def close_coverage(self):
+        with self._coverage_lock:
+            self._drop_watch()
+
+    def _drop_watch(self):
+        if self._release_watch is not None:
+            self._release_watch()
+        self._watch = self._watch_key = self._counts = self._release_watch = None
+
     def coverage(self) -> dict[str, Any]:
+        # PRAGMA data_version is comparable only on the very same connection.
+        # A read-only watcher holds no open transaction or long-lived snapshot.
+        path = getattr(self.database, "path", None)
+        if not isinstance(path, Path) or not path.is_file():
+            return self._measure_coverage()
+        with self._coverage_lock:
+            info = path.stat()
+            identity = (path, info.st_dev, info.st_ino)
+            if identity != self._watch_key:
+                self._drop_watch()
+                self._watch = sqlite3.connect(
+                    path.resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False
+                )
+                self._release_watch = weakref.finalize(self, self._watch.close)
+                self._watch_key = identity
+            try:
+                before = self._watch.execute("PRAGMA data_version").fetchone()[0]
+                key = (before, self.settings.embedding_scope,
+                       self.settings.embedding_allow_restricted_remote_processing,
+                       self.embedding.provider_name, self.embedding.model_name,
+                       self.settings.qdrant_collection, self.payload_version)
+                if self._counts is not None and self._counts[0] == key:
+                    return self._counts[1].copy()
+                value = self._measure_coverage()
+                if self._watch.execute("PRAGMA data_version").fetchone()[0] == before:
+                    self._counts = (key, value.copy())
+                return value
+            except sqlite3.Error:
+                self._drop_watch()
+                raise
+
+    def _measure_coverage(self) -> dict[str, Any]:
         clauses = [
             "s.status = 'indexed'",
             "s.source_type NOT IN ('codex-turn','thread-summary','thread-journal')",
@@ -233,28 +280,22 @@ class QdrantVectorIndex:
         if not self.settings.embedding_allow_restricted_remote_processing:
             clauses.append("c.privacy <> 'restricted'")
         with self.database.connect() as connection:
-            eligible = int(
-                connection.execute(
-                    f"""SELECT COUNT(*) AS n FROM chunks c
-                    JOIN sources s ON s.id=c.source_id
-                    WHERE {' AND '.join(clauses)}"""
-                ).fetchone()["n"]
-            )
-            indexed = int(
-                connection.execute(
-                    f"""SELECT COUNT(*) AS n FROM vector_index_state v
-                    JOIN chunks c ON c.id=v.chunk_id
-                    JOIN sources s ON s.id=c.source_id
-                    WHERE v.provider=? AND v.model=? AND v.collection_name=?
-                      AND v.payload_version=? AND {' AND '.join(clauses)}""",
-                    (
-                        self.embedding.provider_name,
-                        self.embedding.model_name,
-                        self.settings.qdrant_collection,
-                        self.payload_version,
-                    ),
-                ).fetchone()["n"]
-            )
+            # vector_index_state has exactly one key per chunk. LEFT JOIN
+            # counts all eligible chunks even if no embedding exists yet.
+            eligible, indexed = connection.execute(
+                f"""SELECT COUNT(*), COUNT(v.chunk_id)
+                FROM sources s CROSS JOIN chunks c ON c.source_id=s.id
+                LEFT JOIN vector_index_state v ON v.chunk_id=c.id
+                  AND v.provider=? AND v.model=? AND v.collection_name=?
+                  AND v.payload_version=?
+                WHERE {' AND '.join(clauses)}""",
+                (
+                    self.embedding.provider_name,
+                    self.embedding.model_name,
+                    self.settings.qdrant_collection,
+                    self.payload_version,
+                ),
+            ).fetchone()
         return {
             "eligible": eligible,
             "indexed": indexed,

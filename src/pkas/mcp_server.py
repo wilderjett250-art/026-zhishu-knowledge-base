@@ -128,6 +128,8 @@ def envelope(
     description=(
         "与EXE共用统一混合检索，返回来源、实际模式、参数和降级提示。"
         "retrieval_mode: ab=混合（默认），a=文字，b=向量；limit 1–50。"
+        "查询“项目名 的技术决策/历史经验”或“哪些项目用过 技术名”时，"
+        "retrieval.project_links 为导航线索，非采纳、上线或完成证明；只引用 grounding.evidence。"
         "默认只查文件，不混入Codex任务请求；scopes可显式加入chats，聊天先查本地全文，"
         "明确包含受限资料时再查受控的会话摘要向量。"
         "默认不返回 restricted 资料；包含受限资料不改变云端处理授权。"

@@ -1,0 +1,48 @@
+{
+  "project": "知域",
+  "decisions": [
+    {
+      "version": "0.1.38",
+      "date": "2026-12-26",
+      "line": 5,
+      "topics": [
+        "sqlite",
+        "hybrid_search"
+      ],
+      "decision": "用独立的 SQLite 索引关联资料，主库不迁移，图谱不额外调用模型。",
+      "sha256": "afb353718b0d17d2504cc30f714b24f40c362c1babfcbf1d38701e4a5d29822b"
+    },
+    {
+      "version": "0.1.37",
+      "date": "2026-12-25",
+      "line": 5,
+      "topics": [
+        "reranking",
+        "provenance"
+      ],
+      "decision": "重排预算不足时保留未送排来源，引文按来源轮流分配。",
+      "sha256": "feda77164755b12851aa83fbb66649d861f0de5ff410a575ec5cf5676f2c421c"
+    },
+    {
+      "version": "0.1.36",
+      "date": "2026-12-25",
+      "line": 5,
+      "topics": [
+        "retrieval_evaluation",
+        "full_text_search"
+      ],
+      "decision": "全文评测只查本地文档，命中来源和引文是否足够分别统计。",
+      "sha256": "492ccc46e5c53c8782c0e5af5024a3cf1d0582856c5be018ee787a1aefe17b46"
+    },
+    {
+      "version": "0.1.35",
+      "date": "2026-12-25",
+      "line": 6,
+      "topics": [
+        "retry_policy"
+      ],
+      "decision": "定时同步失败后，限同次开机一小时内复用状态匹配的成功来源。",
+      "sha256": "9ba0a5b2bb1be40b3f3d741400a18ec3c85628230493bfc2504a85a7e609401d"
+    }
+  ]
+}

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
-from pkas.graph_store import refresh, search_documents
+from pkas.graph_store import refresh, search_documents, search_projects
 from pkas.repository import Repository
 from pkas.reranker import Reranker, RerankError
 from pkas.vector_index import QdrantVectorIndex, VectorIndexError
@@ -54,6 +54,7 @@ class RetrievalResponse:
     mode: str
     warnings: list[str] = field(default_factory=list)
     health: RetrievalHealth | None = None
+    project_links: list[dict[str, Any]] = field(default_factory=list)
 
 
 class RetrievalService:
@@ -668,6 +669,14 @@ class RetrievalService:
             except (sqlite3.Error,OSError,ValueError,RuntimeError):
                 graph_state = "failed"
                 warnings.append("本地知识图谱不可用，已保留原检索结果。")
+        project_links = []
+        if retrieval_mode == "ab" and self.graph_root is not None and not verify_graph:
+            try:
+                project_links = search_projects(
+                    self.graph_root, self.repository, query, domain, workspace_path, limit
+                )
+            except (sqlite3.Error, OSError, ValueError, RuntimeError):
+                warnings.append("项目关联暂不可用，已保留原检索结果。")
         results = candidates[:limit]
         if expand_parent:
             for item in results:
@@ -717,6 +726,7 @@ class RetrievalService:
             mode=mode,
             warnings=list(dict.fromkeys(warnings)),
             health=health,
+            project_links=project_links,
         )
 
     def sync_vector_index(self, *, max_chunks: int | None = None) -> dict[str, Any]:

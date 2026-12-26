@@ -1369,10 +1369,10 @@ class Repository:
                        s.source_type,
                        substr(c.text_content, 1, 500) AS snippet, -100.0 AS score
                 FROM sources s
-                JOIN chunks c ON c.source_id = s.id
+                CROSS JOIN chunks c ON c.source_id = s.id
                 WHERE {" AND ".join(clauses)}
                   AND c.sequence = 0
-                ORDER BY s.ingested_at DESC
+                ORDER BY s.ingested_at DESC, c.rowid
                 LIMIT 10
                 """,
                 params,
@@ -1447,12 +1447,12 @@ class Repository:
             for index in range(max(1, len(normalized_query) - 2))
             if normalized_query[index : index + 3]
         }
-        text_grams = {
-            normalized_text[index : index + 3]
-            for index in range(max(1, len(normalized_text) - 2))
-            if normalized_text[index : index + 3]
-        }
-        overlap = len(query_grams & text_grams) / max(1, len(query_grams))
+        # For short texts the original trigram set is just the whole string.
+        common = sum(
+            (gram in normalized_text if len(gram) == 3 else gram == normalized_text)
+            for gram in query_grams
+        )
+        overlap = common / max(1, len(query_grams))
         exact_bonus = 2.0 if normalized_query in normalized_text else 0.0
         title_bonus = 0.75 if normalized_query in re.sub(r"\W+", "", title.lower()) else 0.0
         return exact_bonus + title_bonus + overlap + min(0.25, max(0.0, -bm25_score / 100.0))
@@ -1488,17 +1488,20 @@ class Repository:
         where_extra = "".join(f" AND {clause}" for clause in clauses)
         candidate_limit = min(100, max(limit, limit * 8)) if broad else limit
         params.append(candidate_limit)
+        # Let FTS5 stream the same weighted BM25 order. CROSS JOIN keeps the
+        # sorted cursor outermost. LIMIT still applies *after* all access checks.
         statement = f"""
             SELECT c.id AS chunk_id, c.document_id, c.source_id, c.title,
                    c.locator, c.domain, c.privacy, s.original_uri, s.vault_path,
                    s.source_type,
                    snippet(chunks_fts, 2, '', '', ' … ', 36) AS snippet,
-                   bm25(chunks_fts, 0.0, 5.0, 1.0, 0.0, 0.0) AS score,
+                   chunks_fts.rank AS score,
                    substr(c.text_content, 1, 4000) AS ranking_text
             FROM chunks_fts
-            JOIN chunks c ON c.id = chunks_fts.chunk_id
-            JOIN sources s ON s.id = c.source_id
-            WHERE chunks_fts MATCH ? {where_extra}
+            CROSS JOIN chunks c ON c.id = chunks_fts.chunk_id
+            CROSS JOIN sources s ON s.id = c.source_id
+            WHERE chunks_fts MATCH ?
+              AND chunks_fts.rank MATCH 'bm25(0.0,5.0,1.0,0.0,0.0)' {where_extra}
             ORDER BY score
             LIMIT ?
         """
