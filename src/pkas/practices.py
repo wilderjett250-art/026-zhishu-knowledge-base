@@ -345,6 +345,16 @@ class PracticeLibrary:
                 matches.append("instr(lower(p.title||' '||p.terms||' '||p.body),?)>0")
                 values.append(term)
             ranks = {uid: rank for rank, uid in enumerate(vector_ids, 1)}
+            graph = {}
+            if stage == "published":
+                from pkas.graph_store import practice_candidates
+                try:
+                    graph = practice_candidates(self.path.parent.parent, query)
+                except (sqlite3.Error, ValueError, OSError, RuntimeError):
+                    graph = {}
+                if graph:
+                    matches.append("p.uid IN (SELECT value FROM json_each(?))")
+                    values.append(json.dumps(list(graph)))
             if ranks:
                 matches.append("p.uid IN (" + ",".join("?" for _ in ranks) + ")")
                 values.extend(ranks)
@@ -390,6 +400,9 @@ class PracticeLibrary:
             for pos, (weight, row) in enumerate(ordered, 1):
                 v = ranks.get(row["uid"])
                 score = (1 / (30 + pos) if weight else 0) + (1 / (30 + v) if v else 0)
+                topic = graph.get(row["uid"])
+                if topic and topic[0] == row["digest"] and row["privacy"] != "restricted":
+                    score += (0.6 if topic[1] else 0.8) / 31
                 if score:
                     scored.append((score, row))
             scored.sort(key=lambda x: x[0], reverse=True)

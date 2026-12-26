@@ -60,6 +60,22 @@ def _timing_counts(report: dict[str, Any], result: dict[str, Any]) -> dict[str, 
     }
 
 
+def _refresh_topics(root: Path, report: dict[str, Any]) -> None:
+    if report["status"] not in {"completed", "warning"}:
+        return
+    if not (root / "graph" / "topics.sqlite").is_file():
+        return
+    try:
+        from pkas.graph_store import refresh
+
+        stats = refresh(root)
+        report["topic_graph"] = dict(topic_graph_updated=1, topic_graph_changed=stats["changed"],
+                                     topic_graph_sources=stats["linked_sources"])
+    except Exception as exc:
+        report["topic_graph"] = {"topic_graph_failed": 1}
+        report["topic_error"] = type(exc).__name__
+
+
 def _write_report(knowledge_system: KnowledgeSystem, report: dict[str, Any]) -> str:
     return _write_report_at(knowledge_system.settings.data_root, report)
 
@@ -69,6 +85,8 @@ def _write_report_at(data_root: Path, report: dict[str, Any]) -> str:
     full = result.get("full_sync") or {}
     weflow = result.get("weflow_import") or {}
     issues = []
+    if report.get("topic_error"):
+        issues.append(issue("topic_graph_failed", error_type=report["topic_error"]))
     if result.get("state_save_failed"):
         issues.append(issue("sync_state_failed"))
     if report["status"] == "failed" and "error_type" in report:
@@ -132,7 +150,8 @@ def _write_report_at(data_root: Path, report: dict[str, Any]) -> str:
     output_path = write_run_receipt(
         data_root,
         kind="scheduled-sync",
-        status=report["status"],
+        status=("warning" if report.get("topic_error") and report["status"] == "completed"
+                else report["status"]),
         run_id=report.get("run_id"),
         counts={
             "full_sync_due": int(bool(result.get("full_sync_due"))),
@@ -159,6 +178,7 @@ def _write_report_at(data_root: Path, report: dict[str, Any]) -> str:
             "weflow_retention_errors": int(weflow.get("retention_errors") or 0),
             "weflow_export_failed": int(result.get("weflow_export_status") in {"error", "timeout"}),
             **_timing_counts(report, result),
+            **report.get("topic_graph", {}),
         },
         issues=issues,
     )
@@ -295,6 +315,7 @@ def main() -> None:
             "export_failure_code": args.weflow_export_code,
         }
         imported = result.get("weflow_import") or {}
+        _refresh_topics(data_root, report)
         if (
             daily_boundary_ms is not None
             and imported.get("provider") == "weport"

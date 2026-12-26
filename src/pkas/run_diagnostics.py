@@ -14,6 +14,7 @@ COUNTER_NAMES = frozenset({
     "weport_ready", "qdrant_ready", "sync_ok", "mcp_enabled", "checked", "last_message",
     "last_sync", "recovered", "messages", "due", "triggered", "reused_roots",
     "full_sync_due", "selected_roots", "disabled_roots", "weflow_enabled", "weport_inbox_enabled",
+    "topic_graph_updated", "topic_graph_failed", "topic_graph_changed", "topic_graph_sources",
     "weflow_export_skipped", "weflow_candidate_sessions", "weflow_imported_messages",
     "weflow_import_low_disk", "weflow_import_failed", "failed_roots", "warning_roots",
     "low_disk", "no_local_roots", "weflow_failed_sessions", "weflow_export_copies_pruned",
@@ -51,6 +52,7 @@ ACTION = {
     "worker_runtime_missing": "同步所需的 Python 环境不可用；修复知域运行环境后重试。",
     "worker_initialization": "同步程序初始化失败；按异常类型检查配置、数据库或运行环境。",
     "sync_state_failed": "同步进度未能保存；检查配置目录权限和磁盘空间，重试时会按消息去重。",
+    "topic_graph_failed": "图谱刷新失败，检查目录权限、空间和数据库占用。原同步结果不变。",
     "sync_schedule_failed": (
         "补跑检查或一次性任务配置失败；检查每日同步进度文件与当前用户计划任务。"
     ),
@@ -197,6 +199,7 @@ STAGE = {
         "消息入库",
     ),
     "sync_state_failed": "保存同步进度",
+    "topic_graph_failed": "更新本地概念图谱",
     "sync_schedule_failed": "开机补跑检查",
     "sync_storage_unavailable": "入库空间检查",
     "low_disk_space": "空间检查",

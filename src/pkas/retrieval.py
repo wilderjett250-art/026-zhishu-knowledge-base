@@ -1,10 +1,12 @@
 import re
+import sqlite3
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
+from pkas.graph_store import refresh, search_documents
 from pkas.repository import Repository
 from pkas.reranker import Reranker, RerankError
 from pkas.vector_index import QdrantVectorIndex, VectorIndexError
@@ -42,6 +44,8 @@ class RetrievalHealth:
     query_plan: dict[str, Any] = field(default_factory=dict)
     workspace_state: str = "unscoped"
     vector_state: str = "not_requested"
+    graph_state: str = "not_requested"
+    graph_candidates: int = 0
 
 
 @dataclass(slots=True)
@@ -64,6 +68,42 @@ class RetrievalService:
         self.vector_index = vector_index
         self.reranker = reranker
         self.machine_catalog = machine_catalog
+        self.graph_root = getattr(getattr(vector_index,"settings",None), "data_root", None)
+
+    def refresh_graph(self):
+        return refresh(self.graph_root)
+
+    @staticmethod
+    def _merge_graph(candidates, matches):
+        # Fuse once per source, after remote reranking. New graph snippets never
+        # leave this device. Preserve the original channel order on ties.
+        if not matches:
+            return candidates
+        scored = {}
+        for rank, item in enumerate(candidates, 1):
+            key = item.get("source_id") or item.get("document_id") or ("base",rank)
+            scored[key] = (1 / (12 + rank), item)
+        for rank, match in enumerate(matches, 1):
+            key = match["source_id"]
+            prior, item = scored.get(key, (0.0,match))
+            item["graph_topics"] = match["graph_topics"]
+            item["graph_hops"] = match["graph_hops"]
+            item["graph_chunk_id"] = match["chunk_id"]
+            item["retrieval_channels"] = sorted(set(item.get("retrieval_channels", [])) | {"graph"})
+            item.setdefault("channel_ranks", {})["graph"] = rank
+            if not prior:
+                item["supporting_chunk_ids"] = [match["chunk_id"]]
+                item["source_evidence_count"] = 1
+            elif match["chunk_id"] not in item.get("supporting_chunk_ids", []):
+                item.setdefault("supporting_chunk_ids", []).append(match["chunk_id"])
+            weight = .42 if match["graph_hops"] else .8
+            # Long questions carry qualifiers beyond the topic. A mention
+            # alone cannot override the original ranking for those questions.
+            score = prior if match["graph_constrained"] else prior + weight / (12 + rank)
+            item["graph_fusion_score"] = score
+            item.setdefault("hybrid_score",score)
+            scored[key] = (score,item)
+        return [item for _,item in sorted(scored.values(),key=lambda x:-x[0])]
 
     @staticmethod
     def _query_terms(query: str) -> list[str]:
@@ -439,6 +479,7 @@ class RetrievalService:
         expand_parent: bool = True,
         include_task_records: bool = False,
         retrieval_mode: RetrievalMode = "ab",
+        verify_graph: bool = False,
     ) -> RetrievalResponse:
         query_plan = self._plan_query(query, limit)
         candidate_limit = query_plan.candidate_limit
@@ -615,6 +656,18 @@ class RetrievalService:
                 rerank_candidate_count,
                 rerank_input_chars,
             ) = self._apply_rerank(query, candidates)
+        graph_state = "not_requested"
+        graph_items = []
+        if (retrieval_mode == "ab" or verify_graph) and self.graph_root is not None:
+            try:
+                graph_items, graph_state = search_documents(
+                    self.graph_root,self.repository,query,domain,workspace_path,candidate_limit,candidates
+                )
+                chunk_candidate_count += sum(row["chunk_id"] not in merged for row in graph_items)
+                candidates = self._merge_graph(candidates, graph_items)
+            except (sqlite3.Error,OSError,ValueError,RuntimeError):
+                graph_state = "failed"
+                warnings.append("本地知识图谱不可用，已保留原检索结果。")
         results = candidates[:limit]
         if expand_parent:
             for item in results:
@@ -647,6 +700,8 @@ class RetrievalService:
         if workspace_path is not None:
             health.workspace_state = "scoped" if scoped_source_ids else "no_index"
         health.vector_state = "found" if semantic_items else vector_state
+        health.graph_state = graph_state
+        health.graph_candidates = len(graph_items)
         warnings.extend(health.reasons)
         mode = {
             "a": "a_lexical_catalog",
@@ -655,6 +710,8 @@ class RetrievalService:
         }[retrieval_mode]
         if rerank_status == "applied":
             mode += "_rerank"
+        if health.channels.get("graph"):
+            mode += "_graph"
         return RetrievalResponse(
             results=results,
             mode=mode,

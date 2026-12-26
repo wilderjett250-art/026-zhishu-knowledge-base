@@ -51,6 +51,7 @@ def unified_search(system, request: UnifiedSearchRequest) -> dict:
             expand_parent=request.expand_parent,
             include_task_records=False,
             retrieval_mode=request.retrieval_mode,
+            **({"verify_graph": True} if request.claims else {}),
         )
         mode = response.mode
         health = asdict(response.health) if response.health else None
@@ -145,5 +146,5 @@ def unified_search(system, request: UnifiedSearchRequest) -> dict:
         "include_restricted": request.include_restricted,
         "task_records_included": False,
         "elapsed_ms": round((time.monotonic() - started) * 1000),
-        "note": "A=目录/全文精确检索，B=正文向量检索，AB=两者融合；与MCP共用入口。",
+        "note": "A=目录/全文，B=正文向量，AB=混合检索并按需融合本地概念图谱；与MCP共用入口。",
     }
