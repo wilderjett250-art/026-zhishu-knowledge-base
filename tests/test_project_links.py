@@ -30,6 +30,36 @@ def test_relations_and_privacy(knowledge_system, tmp_path):
     assert not lookup(s, "Alpha 的技术决策", workspace=str(tmp_path / "one")).project_links
 
 
+def test_desktop_and_mcp_share_only_the_same_facts(knowledge_system, tmp_path, monkeypatch):
+    import sys
+
+    import pytest
+
+    if sys.platform != "win32":
+        pytest.skip("Windows extended local paths")
+    s = knowledge_system
+    folder = tmp_path / "Alpha"
+    add(s, "Computer vision", str(folder / "README.md"))
+    add(s, "决定采用 SQLite。", str(folder / "docs/adr.md"))
+    s.retrieval.refresh_graph()
+    facts = s.database.path
+    expected = lookup(s, "Alpha 的技术决策").project_links
+    assert expected
+    monkeypatch.setattr(s.database, "path", type(facts)("\\\\?\\" + str(facts)))
+    assert lookup(s, "Alpha 的技术决策").project_links == expected
+    assert lookup(s, "计算机视觉").results
+    # A populated graph must not serve another facts file, even with the
+    # same basename. Check before any SQL on that other file is attempted.
+    from pkas.graph_store import search_documents, search_projects
+
+    monkeypatch.setattr(s.database, "path", tmp_path / "other" / facts.name)
+    args = (s.retrieval.graph_root, s.repository)
+    assert not search_projects(*args, "Alpha 的技术决策", "work", None, 5)
+    assert search_documents(*args, "计算机视觉", "work", None, 5, []) == (
+        [], "different_store"
+    )
+
+
 def test_ambiguous_technical_language():
     from pkas.knowledge_graph import vocabulary
     from pkas.project_links import signals, tech_keys

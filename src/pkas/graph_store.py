@@ -188,6 +188,18 @@ def _paths(plan):
     return ",".join("(?,?,?)" for _ in rows), [x for row in rows for x in row]
 
 
+def _same_facts(repo, expected: Path) -> bool:
+    # Tauri may pass a verbatim Windows drive path; SQLite URIs use plain
+    # drive paths. Compare in the same namespace, without resolving links.
+    actual = getattr(repo.database, "path", None)
+    if not isinstance(actual, Path) or not actual.is_absolute():
+        return False
+    try:
+        return practice_root(actual) == expected
+    except ValueError:
+        return False
+
+
 def search_documents(root, repo, query, domain, workspace, limit, candidates):
     if domain not in (None, "work") or not graph_path(root).is_file():
         return [], "off"
@@ -201,7 +213,7 @@ def search_documents(root, repo, query, domain, workspace, limit, candidates):
         # original search. Never introduce another source or even another chunk.
         plan = {key: {key: 0} for key in sorted(anchors)}
     path = practice_root(root) / "index/pkas.sqlite"
-    if getattr(repo.database, "path", None) != path:
+    if not _same_facts(repo, path):
         return [], "different_store"
     where, args = repo._workspace_scope_sql(workspace)
     values, params = _paths(plan)
@@ -266,7 +278,7 @@ def search_projects(root, repo, query, domain, workspace, limit):
     if domain not in (None, "work") or not project_links.INTENT.search(query):
         return []
     path = practice_root(root) / "index/pkas.sqlite"
-    if getattr(repo.database, "path", None) != path or not graph_path(root).is_file():
+    if not _same_facts(repo, path) or not graph_path(root).is_file():
         return []
     library = practice_root(root) / "practices/library.sqlite"
     with closing(_reader(root)) as db:
