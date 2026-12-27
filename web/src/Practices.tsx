@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, post } from "./api";
+import ProductExamples from "./ProductExamples";
 import "./practices.css";
 
 const base = "/api/practices";
@@ -61,6 +62,7 @@ function Opinion({ entry, saved }: { entry: Entry; saved: (feedback: Feedback) =
 }
 
 export default function Practices({ refreshKey }: { refreshKey: number }) {
+  const [examples, setExamples] = useState(false);
   const [filter, setFilter] = useState({ kind: "experience", stage: "published", q: "", restricted: false, offset: 0 });
   const [page, setPage] = useState<Page>();
   const [loaded, setLoaded] = useState(0);
@@ -77,25 +79,26 @@ export default function Practices({ refreshKey }: { refreshKey: number }) {
   useEffect(() => {
     let current = true;
     setError("");
+    if (examples) return;
     post<Page>(base + "/search", filter).then(({ data }) => {
       if (!current) return;
       setPage(data); setPicked(data.rows[0]?.uid || ""); setEntry(undefined);
       setLoaded(n => n + 1);
     }).catch(e => { if (current) { setError(e.message); setPage(undefined); setEntry(undefined); } });
     return () => { current = false; };
-  }, [filter, refreshKey]);
+  }, [filter, refreshKey, examples]);
 
   useEffect(() => {
     let current = true;
     setReason(""); setEntry(undefined);
-    if (picked) {
+    if (picked && !examples) {
       setError("");
       api<Entry>(base + "/" + picked + "?restricted=" + filter.restricted).then(({ data }) => {
         if (current) setEntry(data);
       }).catch(e => { if (current) setError(e.message); });
     }
     return () => { current = false; };
-  }, [picked, filter.restricted, loaded]);
+  }, [picked, filter.restricted, loaded, examples]);
 
   async function act(action: string) {
     setError(""); setMessage(""); setBusy(true);
@@ -117,8 +120,10 @@ export default function Practices({ refreshKey }: { refreshKey: number }) {
 
   return <div className="practice-desk">
     <div className="pd-line">
-      {Object.entries(kinds).map(([id, label]) => <button key={id} aria-pressed={filter.kind === id}
-        onClick={() => change({ kind: id, q: "" })}>{label}</button>)}
+      {Object.entries(kinds).map(([id, label]) => <button key={id} aria-pressed={!examples && filter.kind === id}
+        onClick={() => {setExamples(false); change({ kind: id, q: "" });}}>{label}</button>)}
+      <button aria-pressed={examples} disabled={busy} onClick={() => setExamples(true)}>使用案例</button>
+      {!examples && <>
       <select aria-label="审核状态" value={filter.stage} onChange={e => change({ stage: e.target.value })}>
         {Object.entries(stages).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </select>
@@ -129,7 +134,12 @@ export default function Practices({ refreshKey }: { refreshKey: number }) {
         <button>搜索</button>
       </form>
       <label><input type="checkbox" checked={filter.restricted} onChange={e => change({ restricted: e.target.checked })}/> 包含受限</label>
+      </>}
     </div>
+    {examples ? <ProductExamples review={title => {
+      change({kind: "experience", stage: "candidate", q: title, restricted: false});
+      setExamples(false);
+    }}/> : <>
     {error ? <p role="alert">{error} <button onClick={() => change({})}>刷新列表</button></p>
       : message && <p role="status">{message}</p>}
     <div className="pd-grid">
@@ -176,5 +186,6 @@ export default function Practices({ refreshKey }: { refreshKey: number }) {
         <button disabled={busy} onClick={() => act("sync")}>同步本机向量索引</button>
       </div>
     </details>
+    </>}
   </div>;
 }

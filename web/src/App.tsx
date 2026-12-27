@@ -199,7 +199,7 @@ function App() {
           {page === "workflows" && <Workflows definitions={workflowDefs} runs={workflowRuns} run={run} busy={busy} />}
           {page === "persona" && <PersonaPanel items={persona} run={run} busy={busy} />}
           {page === "distill" && <DistillPanel items={distillation} run={run} busy={busy} />}
-          {page === "settings" && <SettingsPanel health={health} audit={audit} />}
+          {page === "settings" && <SettingsPanel health={health} audit={audit} openClients={() => navigate("capabilities")} />}
         </div>
       </main>
       <EvidenceSpine evidence={evidence} close={() => setEvidence(null)} />
@@ -659,11 +659,15 @@ function DistillPanel({ items, run, busy }: { items: Json[]; run: Runner; busy: 
   </>;
 }
 
-function SettingsPanel({ health, audit }: { health: Json | null; audit: Json[] }) {
-  const mcpCommand = "uv --directory E:\\codex-kb run pkas-mcp";
+function SettingsPanel({ health, audit, openClients }: {
+  health: Json | null; audit: Json[]; openClients: () => void;
+}) {
   return <>
     <DeferredPage><DocumentParsingSettings /></DeferredPage>
-    <section className="settings-grid"><Panel title="本地运行状态" code="RUNTIME"><dl className="detail-list"><Detail label="服务状态" value={health ? "运行正常" : "连接中"} /><Detail label="应用版本" value={health?.app_version ?? "—"} /><Detail label="SQLite" value={health?.sqlite_version ?? "—"} /><Detail label="全文分词" value={health?.fts_tokenizer ?? "—"} /><Detail label="元数据位置" value={health?.database ?? "—"} /><Detail label="恢复包" value={health?.backup?.bundle_count ? `${health.backup.bundle_count} 个（保留 ${health.backup.retention_target} 个）` : "尚未生成"} /><Detail label="最近备份" value={health?.backup?.latest?.created_at ? formatTime(health.backup.latest.created_at) : "—"} /></dl></Panel><Panel title="Codex 接入" code="MCP / TESTING OFF"><p className="panel-note">MCP 当前按你的要求保持关闭，继续独立测试知识库。下面命令只作为之后重新启用时的参考，不会由页面自动执行。</p><code className="command-code">{mcpCommand}</code><div className="boundary-note"><strong>默认权限</strong><p>微信聊天默认 restricted；WeFlow 接入不读取数据库密钥且不依赖 HTTP API；客户事实只能创建候选；系统不直接发送微信消息。</p></div></Panel></section>
+    <section className="settings-grid"><Panel title="本地运行状态" code="RUNTIME"><dl className="detail-list"><Detail label="服务状态" value={health ? "运行正常" : "连接中"} /><Detail label="应用版本" value={health?.app_version ?? "—"} /><Detail label="SQLite" value={health?.sqlite_version ?? "—"} /><Detail label="全文分词" value={health?.fts_tokenizer ?? "—"} /><Detail label="元数据位置" value={health?.database ?? "—"} /><Detail label="恢复包" value={health?.backup?.bundle_count ? `${health.backup.bundle_count} 个（保留 ${health.backup.retention_target} 个）` : "尚未生成"} /><Detail label="最近备份" value={health?.backup?.latest?.created_at ? formatTime(health.backup.latest.created_at) : "—"} /></dl></Panel><Panel title="客户端接入" code="MCP">
+      <p className="panel-note">在能力管理中查看客户端配置。单次探测只能确认当时可以连接，当前对话能否使用，以实际调用为准。</p>
+      <button className="secondary" onClick={openClients}>打开能力管理</button>
+      <div className="boundary-note"><strong>默认权限</strong><p>微信聊天默认 restricted；WeFlow 接入不读取数据库密钥且不依赖 HTTP API；客户事实只能创建候选；系统不直接发送微信消息。</p></div></Panel></section>
     <Panel title="审计轨迹" code={`${audit.length} EVENTS`}><ItemList items={audit} empty="关键操作发生后会记录在这里。" render={(item) => <div className="audit-row"><span>{String(item.id).padStart(4, "0")}</span><strong>{eventLabel(item.event_type)}</strong><small>{item.subject_type ?? "system"} · {item.subject_id ?? "—"}</small><time>{formatTime(item.created_at)}</time></div>} /></Panel>
   </>;
 }

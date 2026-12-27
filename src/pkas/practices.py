@@ -336,6 +336,11 @@ class PracticeLibrary:
                 result["reason"] = row["reason"]
             return result
 
+    def propose_example(self, item: Practice) -> bool:
+        """Never reopen rejected examples, supersede a local card or disclose its state."""
+        with self._db(write=True) as db:
+            return not self._insert(db, "experience", item, initial=True)["duplicate"]
+
     def install(self, records):
         """Trusted local import only. Never approve existing proposals implicitly."""
         with self._db(write=True) as db:

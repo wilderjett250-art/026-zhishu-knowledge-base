@@ -36,6 +36,16 @@ button:disabled { opacity: .46; cursor: not-allowed; }
 .domain-pulse { display: flex; align-items: center; gap: 8px; margin: 28px 9px 13px; color: var(--faint); font-size: 10px; }
 .pulse-dot, .health-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--green); box-shadow: 0 0 9px rgba(117, 212, 142, .6); }
 .sidebar nav { display: grid; gap: 4px; }
+@media (min-width: 761px) {
+  .sidebar nav { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #446476 transparent; }
+  .sidebar nav button:focus-visible { outline: 2px solid var(--cyan); outline-offset: -3px; }
+  .sidebar nav button.active { box-shadow: inset 2px 0 var(--cyan); }
+  .sidebar nav button.active::before { display: none; }
+}
+@media (min-width: 761px) and (max-height: 960px) {
+  .app-shell .sidebar nav { gap: 2px; }
+  .app-shell .sidebar nav button { padding-block: clamp(5px, calc(3vh - 16px), 10px); }
+}
 .sidebar nav button { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 10px; border: 1px solid transparent; border-radius: 2px; background: transparent; color: #8d9ba8; cursor: pointer; text-align: left; transition: .16s ease; }
 .sidebar nav button:hover { color: #d6e3e8; background: #151f29; }
 .sidebar nav button.active { color: #effbfc; border-color: #2a3b49; background: linear-gradient(90deg, rgba(81, 214, 208, .12), transparent); }

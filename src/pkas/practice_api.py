@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from pkas.practice_seed import reference_cards
 from pkas.practice_vectors import sync_practices
 from pkas.practices import Kind, Opinion, Practice, PracticeLibrary, Stage
+from pkas.product_examples import product_examples
 from pkas.summary_routes import local_only
 
 
@@ -130,6 +131,23 @@ def rate(uid: str, action: Rating, request: Request, store: PracticeLibrary = lo
         return _result(store.rate(uid, **action.model_dump()))
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/examples/catalog")
+def examples(_: PracticeLibrary = local_store):
+    return _result([{"code": k, **v.model_dump()} for k, v in product_examples().items()])
+
+
+class ExampleRequest(BaseModel):
+    confirm: Literal[True]
+
+
+@router.post("/examples/{code}")
+def stage_example(code: str, action: ExampleRequest, store: PracticeLibrary = local_store):
+    item = product_examples().get(code)
+    if not item:
+        raise HTTPException(404, "未找到该案例")
+    return _result({"added": store.propose_example(item)})
 
 
 @router.post("/references/install")

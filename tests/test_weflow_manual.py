@@ -375,6 +375,9 @@ def test_manual_worker_main_does_not_precreate_knowledge_system(
     monkeypatch,
 ) -> None:
     updates: list[dict[str, object]] = []
+    # Bind only the worker's clock. The real Windows tick may advance during file IO.
+    ticks = iter((100.0, 101.125))
+    monkeypatch.setattr(weflow_manual_worker, "time", SimpleNamespace(monotonic=ticks.__next__))
     monkeypatch.setattr(
         weflow_manual_worker,
         "get_settings",
@@ -424,7 +427,7 @@ def test_manual_worker_main_does_not_precreate_knowledge_system(
         "export_watermark": 0,
         "export_record_tokens": [],
         "phase_timings": {},
-        "total_elapsed_seconds": 0.0,
+        "total_elapsed_seconds": 1.125,
         "export_progress_committed": False,
     }
     assert isinstance(update["completed_at"], str)

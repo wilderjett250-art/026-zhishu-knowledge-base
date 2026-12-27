@@ -34,6 +34,14 @@
 .practice-desk dl > div { display: grid; grid-template-columns: 78px minmax(0,1fr); border-bottom: 1px solid var(--line); padding: 9px 0; }
 .practice-desk dd { margin: 0; }
 .practice-desk summary { color: #83e7de; }
+.practice-desk :is(button, input, select, summary):focus-visible {
+  outline: 2px solid #81e6da; outline-offset: 2px;
+}
+.practice-desk .pd-list { padding: 5px; }
+.practice-desk button { touch-action: manipulation; }
+@media (prefers-reduced-motion: no-preference) {
+  .practice-desk .pd-example { animation: pd-enter 150ms ease-out; }
+}
 .practice-desk details > input { margin: 12px 0; width: 100%; }
 @media (max-width: 940px) {
   .practice-desk .pd-grid { grid-template-columns: minmax(0,1fr); }
