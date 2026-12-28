@@ -7,7 +7,7 @@ type Run = { at: string; ms: number; version: string; checks: Record<string, boo
 type Row = { name: string; found: number; empty: number; warning: number; error: number; seen: string; ms: number };
 type Report = Health & { tools: Row[]; history: Run[]; signals: { rules: boolean | null; skill: boolean | null;
   assets: boolean | null; last_skill?: string; unavailable?: boolean }; version: string };
-const names: Record<string,string> = {search_knowledge: "文档与会话",search_experience: "开发经验",search_solutions: "方案参考",search_ui_assets: "UI 素材"};
+const names: Record<string,string> = {prepare_task_context: "任务知识包",search_knowledge: "文档与会话",search_experience: "开发经验",search_solutions: "方案参考",search_ui_assets: "UI 素材"};
 const instructions: Record<string,[string,string]> = {
   trace:["来源回读","检查文档编号和原文关联"], fallback:["全文回退","检查语义不可用时的全文检索"],
   catalog:["目录增量","检查文件变更识别和目录边界"], chat:["消息去重与隔离","检查重复入库和访问范围"],
@@ -21,6 +21,7 @@ const count = (r:Row) => r.found+r.empty+r.warning+r.error;
 const url="/api/runtime/retrieval";
 const advice:Record<string,string>={
   search_knowledge:"先检查资料范围和实际检索模式，向量未命中时对照全文结果。",
+  prepare_task_context:"核对任务描述、项目范围和字符预算；未建向量索引时仍可用关键词。",
   search_experience:"检查条目收录状态、项目名和本机向量服务。",
   search_solutions:"核对已收录版本与索引；未同步向量时先用文字查找。",
   search_ui_assets:"检查关键词、来源配置、清单路径和文件校验值。"

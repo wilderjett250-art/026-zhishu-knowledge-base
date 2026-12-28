@@ -18,25 +18,19 @@
 
 收录一条记录，只是让它可以被找到。你可以在详情里标记“认可”“部分认可”或“不认可”，也可以撤销评价。只认可其中一步，就写清楚是哪一步。更换版本后，旧评价不会自动沿用。详见 [0.1.40 使用说明](docs/releases/0.1.40.md)。
 
-## 开始使用
+## 下载与安装
 
-目前提供 Windows 10/11 x64 安装包。从 [Releases](https://github.com/wilderjett250-art/026-zhishu-knowledge-base/releases/latest) 下载并安装，打开知域后，在“资料接入”确认整理范围，点击“一键开始整理”。完成目录整理后，就可以按分类挑选需要进一步读取的资料，并在应用里搜索。
+[Windows 10/11 x64 安装包及校验值](https://github.com/wilderjett250-art/026-zhishu-knowledge-base/releases/latest) · [下载源码](https://github.com/wilderjett250-art/026-zhishu-knowledge-base/archive/refs/heads/main.zip)
 
-首次打开需要联网准备本机运行环境，可能要等几分钟。安装后不会自行扫描硬盘或导入聊天记录；整理范围由你在应用里确认。普通使用不需要安装 Python、数据库或开发工具。
+首次打开需要联网准备运行环境。安装后不会自行扫描硬盘或导入聊天记录。在「资料接入」选一个文件夹，确认范围后开始整理。先试着搜文件名，再给需要查正文的资料建立全文或语义索引。
 
-## 可以整理哪些资料
+## 支持的资料
 
-- 电脑上的文件和文件夹，包括常见文档、表格、PDF、演示文稿、文本和代码文件；
-- 你指定的 Obsidian 笔记库；
-- 你自行导出的聊天文件，目前支持 WeFlow 导出的 XLSX，以及符合 ChatLab 国民级绿色聊天软件文件约定的 JSON。
+- 本地文件夹、Office 文档、PDF、文本和代码文件；
+- 指定的 Obsidian 笔记库；
+- 已授权导出的聊天记录，包括 [WeFlow](https://github.com/jacklilyhello/WeFlow) 的 XLSX 和符合 [ChatLab 格式约定](docs/chatlab-wechat-format-v1.md) 的 JSON。
 
-聊天记录需要先由你使用合适的工具导出为文件。知域负责检查和导入这些文件，不负责获取国民级绿色聊天软件密钥或直接读取受保护的国民级绿色聊天软件数据库。
-
-### 国民级绿色聊天软件记录导入与 WeFlow
-
-如果需要导出国民级绿色聊天软件聊天记录，可以单独了解 [WeFlow](https://github.com/jacklilyhello/WeFlow)。知域支持导入你从 WeFlow 导出的 XLSX，也支持符合 ChatLab 国民级绿色聊天软件文件约定的 JSON；导入前会先检查文件，再由你确认。
-
-WeFlow 是独立的第三方项目，不包含在知域安装包中。本项目只适配其导出文件，不复制或分发 WeFlow 的代码和安装包。由于 T 公司的法务团队能力很强，WeFlow 目前只能在项目的 Telegram 频道里获取：[Telegram 频道](https://t.me/weflow_cc)。有些工具没有消失，只是换了个更国际化的地址。WeFlow 仓库当前标注的许可证为 [CC BY-NC-SA 4.0](https://github.com/jacklilyhello/WeFlow/blob/main/LICENSE)；使用或分发 WeFlow 本身时，请查看上游仓库的最新说明与许可条件。
+WeFlow 是独立的第三方项目，不包含在知域安装包中。知域检查并导入导出文件，不负责获取聊天软件密钥。
 
 ## 资料留在哪里
 
@@ -44,16 +38,20 @@ WeFlow 是独立的第三方项目，不包含在知域安装包中。本项目�
 
 Codex 接入需要单独配置。知域也提供受限的本机接口，方便其他支持 HTTP 的应用查询资料；这些接口默认不对局域网或公网开放。
 
-## 当前版本
+## 0.1.43 · 用日常说法查工作方法
 
-0.1.42 增加十个可复核的使用案例，修正了小窗口下侧栏底部菜单无法点选的问题。系统设置可直接打开能力管理，查看客户端的实际接入情况。测试范围和限制见 [0.1.42 验证记录](docs/releases/0.1.42.md)。
+向支持 MCP 的助手描述“付款后白屏，不知道该不该再点”，助手可用 `prepare_task_context` 在本机查找与重试、幂等和回执有关的方法。返回内容包括适用边界和核验办法，按需再取详情。需要先在本机收录相关方法；安装包不附带个人经验、聊天记录或私人 Skill。
 
-已授权的每日检查和开机补跑继续保留，安装不会默认启用后台任务，也不附带个人数据。WeFlow 是独立程序；如果它一直开着，修改其调度后需要安全重启，知域不会擅自关闭正在使用的 WeFlow。
+普通资料仍用 `search_knowledge` 查原文。方法可以指导排查，不能证明某一笔付款已经成功。用法、对照测试和实验选项见 [0.1.43 技术说明](docs/releases/0.1.43.md)。
 
-知域仍处于技术预览阶段。Windows 安装包尚未签名，首次运行可能出现系统的“未知发布者”提示；另一台实体电脑上的完整安装体验仍待验证。遇到找不到资料的情况，可以先在应用里检查资料是否已接入、是否只建立了目录，以及解析任务是否失败。
+知域仍处于技术预览阶段。Windows 安装包尚未签名，首次运行可能出现“未知发布者”提示。已授权的每日检查和开机补跑继续保留，新安装不默认启用后台任务。
 
-想从源码运行或了解接入方式，可查看 [Windows 安装与恢复](docs/windows-replication.md)、[定时同步的范围与限制](docs/scheduled-sync.md)、[Codex 与本机知识库的实现说明](docs/architecture.md) 和 [聊天文件接入说明](docs/import-provider-contract.md)。
+[Windows 安装与恢复](docs/windows-replication.md) · [定时同步](docs/scheduled-sync.md) · [系统架构](docs/architecture.md) · [聊天文件接入](docs/import-provider-contract.md)
 
-## 授权
+## 设计参考
 
-本仓库公开供内测和技术交流，目前尚未采用 OSI 开源许可证。使用、再发布及商业授权以 [LICENSE.md](LICENSE.md) 为准。
+多检索键试验参考 [LongMemEval](https://arxiv.org/abs/2410.10813)；从失败现象提取可复用检查项的思路来自 [ReasoningBank](https://arxiv.org/abs/2509.25140)。参考 [SkillsBench](https://arxiv.org/abs/2602.12670) 和 [MemoryArena](https://arxiv.org/abs/2602.16313)，将检索命中与实际任务完成分开评估。
+
+## 许可
+
+知域自有源码采用 [MIT 许可证](LICENSE.md)，允许商用、修改和再发布，复制或分发时请保留版权及许可声明。第三方组件、模型和外部项目按各自许可使用。

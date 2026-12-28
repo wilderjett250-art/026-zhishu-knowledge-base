@@ -13,6 +13,20 @@ from pkas import chat_local
 from pkas.practices import PracticeLibrary, practice_root
 
 MODEL = chat_local.VERSION + "-practice-v2"
+MULTI_MODEL = chat_local.VERSION + "-practice-v3"
+DIM = 512
+VIEWS = 3
+
+
+def _views(title, tags, card):
+    """Three retrieval keys; neither evidence nor user feedback is synthesized."""
+    return (
+        "\n".join((title, card["problem"], card["observation"])),
+        "\n".join((title, tags, card["method"])),
+        "\n".join((title, card["check"], card["boundary"])),
+    )
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS practice_vector(
  uid TEXT PRIMARY KEY,digest TEXT NOT NULL,model TEXT NOT NULL,vector BLOB NOT NULL
@@ -29,11 +43,13 @@ def refresh_vectors(db, root, has_library):
     if not has_library:
         db.execute("DELETE FROM practice_vector")
         return "no_library", 0
+    multi = chat_local.config(root).get("practice_multiview") is True
+    version = MULTI_MODEL if multi else MODEL
     db.execute(
         """DELETE FROM practice_vector AS v WHERE model<>? OR NOT EXISTS (
         SELECT 1 FROM library.practices p WHERE p.uid=v.uid AND p.digest=v.digest
         AND p.stage='published' AND p.privacy='private')""",
-        (MODEL,),
+        (version,),
     )
     model = _model(root)
     if not model:
@@ -46,17 +62,21 @@ def refresh_vectors(db, root, has_library):
         texts = []
         for _, _, title, tags, raw in batch:
             card = json.loads(raw)
-            texts.append(
-                "\n".join((title, card["problem"], tags, card["observation"],
-                           card["method"], card["boundary"], card["check"]))
-            )
+            if multi:
+                texts.extend(_views(title, tags, card))
+            else:
+                texts.append(
+                    "\n".join((title, card["problem"], tags, card["observation"],
+                               card["method"], card["boundary"], card["check"]))
+                )
         vectors = chat_local.encode(model, texts)
-        if vectors.shape != (len(batch), 512) or not np.isfinite(vectors).all():
+        if vectors.shape != (len(texts), DIM) or not np.isfinite(vectors).all():
             raise ValueError("Invalid local vectors")
+        vectors = vectors.reshape(len(batch), -1)
         db.executemany(
             "INSERT INTO practice_vector VALUES(?,?,?,?)",
             [
-                (r[0], r[1], MODEL, v.astype("<f4").tobytes())
+                (r[0], r[1], version, v.astype("<f4").tobytes())
                 for r, v in zip(batch, vectors, strict=True)
             ],
         )
@@ -76,23 +96,27 @@ def nearest(root, query, project=None):
         _attach(db, lib.path, "library")
         rows = db.execute(
             """
-            SELECT p.uid,p.kind,v.vector FROM library.practices p
-            LEFT JOIN practice_vector v ON v.uid=p.uid AND v.digest=p.digest AND v.model=?
+            SELECT p.uid,p.kind,v.vector,v.model FROM library.practices p
+            LEFT JOIN practice_vector v ON v.uid=p.uid AND v.digest=p.digest AND v.model IN (?,?)
             WHERE p.stage='published' AND p.privacy='private' AND (? IS NULL OR p.project=?)
             ORDER BY p.uid""",
-            (MODEL, project, project),
+            (MULTI_MODEL, MODEL, project, project),
         ).fetchall()
-    if not rows or any(not r[2] or len(r[2]) != 2048 for r in rows):
+    if not rows or len({r[3] for r in rows}) != 1:
+        raise ValueError("Incomplete local index")
+    views = VIEWS if rows[0][3] == MULTI_MODEL else 1
+    if any(not r[2] or len(r[2]) != views * DIM * 4 for r in rows):
         raise ValueError("Incomplete local index")
     q = chat_local.encode(model, [query])[0]
-    scores = np.frombuffer(b"".join(r[2] for r in rows), dtype="<f4").reshape(-1, 512) @ q
+    matrix = np.frombuffer(b"".join(r[2] for r in rows), dtype="<f4")
+    scores = (matrix.reshape(-1, DIM) @ q).reshape(-1, views).max(axis=1)
     if not np.isfinite(scores).all():
         raise ValueError("Invalid cosine score")
     # Absolute floor + neighbourhood: do not fill up to K on unrelated queries.
     cutoff = max(0.55, float(max(scores)) - 0.08)
     ids = {"experience": [], "solution": [], None: []}
     for i in np.argsort(-scores, kind="stable"):
-        uid, kind, _ = rows[i]
+        uid, kind, _, _ = rows[i]
         if scores[i] >= cutoff and len(ids[kind]) < 10:
             ids[kind].append(uid)
             ids[None].append(uid)

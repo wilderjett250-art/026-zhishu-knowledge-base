@@ -2196,7 +2196,7 @@ wheels = [
 
 [[package]]
 name = "pkas"
-version = "0.1.42"
+version = "0.1.43"
 source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },

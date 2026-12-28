@@ -47,7 +47,7 @@ def test_search_assets_and_privacy(knowledge_system, monkeypatch):
     assert mcp_server.search_ui_assets("private-search-value")["data"] == []
     metrics, runs = search_monitor._recent(root, 7)
     assert not runs
-    row = metrics[-1]
+    row = next(item for item in metrics if item["name"] == "search_ui_assets")
     assert [row[k] for k in ["found", "warning", "empty", "error"]] == [1, 1, 1, 1]
     assert b"private-search-value" not in search_monitor._path(root).read_bytes()
 

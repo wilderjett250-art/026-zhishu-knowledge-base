@@ -16,7 +16,8 @@ from pkas import __version__
 from pkas.practice_api import PrivateRoute, library
 from pkas.ui_assets import source_path
 
-TOOLS = ("search_knowledge", "search_experience", "search_solutions", "search_ui_assets")
+CORE_TOOLS = ("search_knowledge", "search_experience", "search_solutions", "search_ui_assets")
+TOOLS = (*CORE_TOOLS, "prepare_task_context")
 CHECKS = ("files", "experience", "solution", "assets", "visibility",
           "trace", "catalog", "chat", "fallback")
 router = APIRouter(
@@ -86,6 +87,8 @@ def track(root, name, outcome, result, elapsed):
     )
     if rows is None and isinstance(result, dict):
         rows = result.get("data")
+        if name == "prepare_task_context" and isinstance(rows, dict):
+            rows = rows.get("items")
     state = (
         "error"
         if outcome == "error"
@@ -157,7 +160,7 @@ def _signals(root):
         if home:
             for field, relative, markers in [
                 ("rules", "AGENTS.md", ("knowledge-ops", "知域")),
-                ("skill", "skill-library/leaves/knowledge-ops/SKILL.md", TOOLS),
+                ("skill", "skill-library/leaves/knowledge-ops/SKILL.md", CORE_TOOLS),
             ]:
                 path = home / relative
                 content = path.read_text(encoding="utf-8-sig") if path.is_file() else ""

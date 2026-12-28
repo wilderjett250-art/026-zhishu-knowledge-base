@@ -1,10 +1,13 @@
 [CmdletBinding()]
 param(
-    [string]$ProjectRoot = (Split-Path -Parent $PSScriptRoot),
+    [string]$ProjectRoot = '',
     [string]$StagingRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($ProjectRoot)) {
+    $ProjectRoot = Split-Path -Parent $PSScriptRoot
+}
 $resolvedRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
 & (Join-Path $PSScriptRoot 'check_release_versions.ps1') -ProjectRoot $resolvedRoot | Out-Null
 $runtimeConfigPath = Join-Path $resolvedRoot 'config\desktop_runtime.json'

@@ -1,6 +1,7 @@
 [package]
 name = "zhishu-desktop"
-version = "0.1.42"
+version = "0.1.43"
+license = "MIT"
 description = "PKAS personal AI control plane desktop shell"
 authors = ["PKAS"]
 edition = "2021"

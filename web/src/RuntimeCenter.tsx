@@ -43,6 +43,7 @@ const apiOperationLabels: Record<string, string> = {
 };
 const mcpOperationLabels: Record<string, string> = {
   search_knowledge: "知识库检索",
+  prepare_task_context: "任务知识包",
   read_document: "文档回读", search_solutions: "方案检索", search_experience: "经验检索",
   search_source_catalog: "目录检索", search_ui_assets: "素材检索", search_customer_messages: "微信检索",
   list_sync_roots: "同步范围", scan_sync_root: "资料源扫描", locate_local_files: "本机文件定位",
