@@ -67,6 +67,25 @@ fn root_config_path() -> Option<PathBuf> {
         .map(|appdata| appdata.join("Zhishu").join("pkas-root.txt"))
 }
 
+// Path.as_uri() interprets a verbatim drive prefix as a network authority.
+// Keep the canonical spelling unless the ordinary local path resolves identically.
+fn runtime_root(raw: &Path) -> std::io::Result<PathBuf> {
+    let canonical = raw.canonicalize()?;
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = canonical.components().next() {
+        if let std::path::Prefix::VerbatimDisk(letter) = prefix.kind() {
+            let mut local = PathBuf::from(format!("{}:\\", letter as char));
+            for part in canonical.components().skip(2) {
+                local.push(part.as_os_str());
+            }
+            if local.canonicalize().as_ref().ok() == Some(&canonical) {
+                return Ok(local);
+            }
+        }
+    }
+    Ok(canonical)
+}
+
 fn configured_project_root() -> Option<PathBuf> {
     let raw = std::env::var_os("PKAS_PROJECT_ROOT")
         .map(PathBuf::from)
@@ -75,7 +94,7 @@ fn configured_project_root() -> Option<PathBuf> {
                 .and_then(|path| fs::read_to_string(path).ok())
                 .map(|value| PathBuf::from(value.trim()))
         })?;
-    raw.canonicalize()
+    runtime_root(&raw)
         .ok()
         .filter(|path| valid_project_root(path))
 }
@@ -127,14 +146,25 @@ fn project_root<R: Runtime>(app: &AppHandle<R>) -> std::io::Result<PathBuf> {
     ))
 }
 
+fn same_project_root(current: &str, desired: &Path) -> bool {
+    let saved = Path::new(current.trim());
+    if saved == desired {
+        return true;
+    }
+    // Older launchers saved a verbatim path. Compare existing directories only;
+    // never rewrite the pointer or accept an unresolved relative path.
+    saved.is_absolute()
+        && desired.is_absolute()
+        && matches!((saved.canonicalize(), desired.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 fn remember_project_root(root: &Path) -> std::io::Result<()> {
     let Some(path) = root_config_path() else {
         return Ok(());
     };
     fs::create_dir_all(path.parent().expect("config path has parent"))?;
     if path.exists() {
-        let desired = root.to_string_lossy();
-        if fs::read_to_string(&path).is_ok_and(|current| current.trim() == desired.as_ref()) {
+        if fs::read_to_string(&path).is_ok_and(|current| same_project_root(&current, root)) {
             return Ok(());
         }
         return Err(std::io::Error::new(
@@ -279,7 +309,7 @@ fn legacy_data_has_user_content(data_root: &Path) -> std::io::Result<bool> {
 
 fn legacy_project_data_root() -> Option<PathBuf> {
     let configured_root = fs::read_to_string(root_config_path()?).ok()?;
-    let root = PathBuf::from(configured_root.trim()).canonicalize().ok()?;
+    let root = runtime_root(Path::new(configured_root.trim())).ok()?;
     let data_root = root.join("data");
     let database = data_root.join("index/pkas.sqlite");
     let metadata = fs::metadata(database).ok()?;
@@ -744,11 +774,40 @@ fn ensure_python_environment<R: Runtime>(
     Ok(())
 }
 
+fn existing_vector_service(
+    mut ready: impl FnMut() -> bool,
+    occupied: impl FnOnce() -> bool,
+    mut pause: impl FnMut(),
+) -> std::io::Result<bool> {
+    if ready() {
+        return Ok(true);
+    }
+    if !occupied() {
+        return Ok(false);
+    }
+    // A slow response is not proof of a different server. Do not start a
+    // second instance or take over a listener we cannot positively identify.
+    for _ in 0..2 {
+        pause();
+        if ready() {
+            return Ok(true);
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AddrInUse,
+        "6333/6334 已占用，重试后仍无法确认 Qdrant 已就绪。未接管或关闭已有服务。",
+    ))
+}
+
 fn start_qdrant_via_backend<R: Runtime>(
     paths: &RuntimePaths,
     window: &WebviewWindow<R>,
 ) -> std::io::Result<()> {
-    if qdrant_ready() {
+    if existing_vector_service(
+        qdrant_ready,
+        || port_occupied(QDRANT_HTTP_PORT) || port_occupied(QDRANT_GRPC_PORT),
+        || std::thread::sleep(Duration::from_millis(300)),
+    )? {
         set_startup_status(
             window,
             "vector",
@@ -756,12 +815,6 @@ fn start_qdrant_via_backend<R: Runtime>(
             "复用健康的本机 Qdrant；不会接管或关闭其他程序启动的服务。",
         );
         return Ok(());
-    }
-    if port_occupied(QDRANT_HTTP_PORT) || port_occupied(QDRANT_GRPC_PORT) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AddrInUse,
-            "Qdrant 默认端口 6333/6334 被非 Qdrant 服务占用；没有关闭或接管该进程。",
-        ));
     }
     let bundled_qdrant = paths.project_root.join("runtime/qdrant/qdrant.exe");
     let development_qdrant = paths
@@ -887,8 +940,8 @@ fn startup_failure_message(error: &std::io::Error) -> (&'static str, &'static st
             "请确认当前知识库数据位置可写后，从托盘完全退出并重试。",
         ),
         std::io::ErrorKind::AddrInUse => (
-            "本机服务端口发生冲突",
-            "知域没有关闭或接管冲突程序。关闭占用 6333/6334/8765 的应用后重新打开。",
+            "本机服务端口已占用",
+            "已有服务可能仍在启动。请稍后重试，若仍失败再检查 6333/6334/8765 的监听程序。",
         ),
         std::io::ErrorKind::TimedOut => (
             "本地初始化或健康检查超时",
@@ -1042,6 +1095,11 @@ fn main() {
             show_main_window(app);
         }))
         .setup(|app| {
+            // A quit request with no other instance must not launch a new backend.
+            if std::env::args_os().any(|arg| arg == "--quit") {
+                app.handle().exit(0);
+                return Ok(());
+            }
             let main_window = WebviewWindowBuilder::new(
                 app,
                 MAIN_WINDOW_LABEL,
@@ -1112,6 +1170,32 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_or_unknown_listeners_never_trigger_duplicate_startup() {
+        let mut replies = [false, false, true].into_iter();
+        assert!(existing_vector_service(|| replies.next().unwrap(), || true, || {}).unwrap());
+        let mut waits = 0;
+        let err = existing_vector_service(|| false, || true, || waits += 1).unwrap_err();
+        assert_eq!(waits, 2);
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+        assert!(!existing_vector_service(|| false, || false, || panic!()).unwrap());
+        assert!(existing_vector_service(|| true, || panic!(), || panic!()).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sqlite_root_uses_the_same_drive_without_a_verbatim_authority() {
+        let original = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let root = runtime_root(&original).unwrap();
+        assert_eq!(root.canonicalize().unwrap(), original);
+        assert!(same_project_root(&original.to_string_lossy(), &root));
+        assert!(!same_project_root(".", &root));
+        assert!(!same_project_root(&original.to_string_lossy(), root.parent().unwrap()));
+        assert!(matches!(root.components().next(), Some(std::path::Component::Prefix(p))
+            if matches!(p.kind(), std::path::Prefix::Disk(_))));
+        assert!(runtime_root(&root.join("nonexistent-zhiyu-test-root-042")).is_err());
+    }
 
     fn volume(root: &str, free_bytes: u64, fixed: bool) -> DataVolume {
         DataVolume {
