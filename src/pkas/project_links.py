@@ -287,14 +287,13 @@ def history(db, label, topics, allow_related, limit):
     links = []
     opinion = opinion_reader(db, attached=True)
     for row in db.execute("""
-        SELECT h.uid,h.label,p.title,p.kind,p.reviewed,p.privacy,p.digest,
+        SELECT p.uid,p.project AS label,p.title,p.kind,p.reviewed,p.privacy,p.digest,
                json_extract(p.payload,'$.basis') AS basis,
                group_concat(t.topic) AS tags
-        FROM history_card h JOIN library.practices p ON p.uid=h.uid AND p.digest=h.digest
-        LEFT JOIN practice t ON t.uid=h.uid AND t.digest=h.digest
+        FROM library.practices p
+        LEFT JOIN practice t ON t.uid=p.uid AND t.digest=p.digest
         WHERE p.stage='published' AND p.privacy IN ('public','private','shared')
-            AND p.project=h.label
-        GROUP BY h.uid ORDER BY p.reviewed DESC,h.uid"""):
+        GROUP BY p.uid ORDER BY p.reviewed DESC,p.uid"""):
         same = label and normal(row["label"]) == label
         shared = topics.intersection((row["tags"] or "").split(","))
         if label and not same:
@@ -378,9 +377,13 @@ def release_notes(root, query, vocab):
 def navigate(db, repo, query, workspace, limit, vocab, scope, library, notes):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='project'").fetchone():
         return []
-    labels = {
-        r[0] for r in db.execute("SELECT label FROM project UNION SELECT label FROM history_card")
-    }
+    labels = {r[0] for r in db.execute("SELECT label FROM project")}
+    if library:
+        # Ingestion may have updated the library before the graph snapshot.
+        labels.update(r[0] for r in db.execute(
+            "SELECT DISTINCT project FROM library.practices WHERE stage='published'"
+            " AND privacy IN ('public','private','shared')"
+        ))
     label, topics = intent(query, labels | {r["project"] for r in notes}, vocab)
     if not (label or topics) or len(topics) > 3:
         return []

@@ -139,7 +139,8 @@ def related(root, request, projects):
         or request.include_restricted
         or request.subject
         or request.claims
-        or (request.practice_mode == "auto" and not TASK.search(request.query))
+        or (request.practice_mode == "auto" and not TASK.search(request.query)
+            and not getattr(request, "search_terms", None))
     ):
         return [], "not_requested"
     lib = PracticeLibrary(root)
@@ -167,7 +168,15 @@ def related(root, request, projects):
         mode = "lexical_graph"
     items = []
     ranked = ids.get(None, ())
-    cards = lib.search(None, request.query, project=project, vector_ids=ranked, limit=100)
+    hints = getattr(request, "search_terms", None)
+    if hints:
+        from pkas.query_expansion import LOCK, terms_for
+        from pkas.task_context import _rank
+
+        extra = [] if LOCK.search(request.query) else terms_for(request.query, hints)
+        cards = _rank(lib, request.query, project, extra, ranked)
+    else:
+        cards = lib.search(None, request.query, project=project, vector_ids=ranked, limit=100)
     for card in cards:
         if card["privacy"] != "private" or card["feedback"]["reuse"] == "avoid":
             continue

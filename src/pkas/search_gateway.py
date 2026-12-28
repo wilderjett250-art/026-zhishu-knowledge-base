@@ -5,7 +5,7 @@ import time
 from dataclasses import asdict
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from pkas.evidence_guard import CitedClaim, guard
 from pkas.weport_media import attach as attach_images
@@ -30,6 +30,14 @@ class UnifiedSearchRequest(BaseModel):
     practice_mode: Literal["auto", "on", "off"] = "auto"
     subject: str | None = Field(default=None, min_length=1, max_length=120)
     claims: list[CitedClaim] | None = Field(default=None, min_length=1, max_length=30)
+    search_terms: list[str] = Field(default_factory=list, max_length=3)
+
+    @field_validator("search_terms")
+    @classmethod
+    def validate_terms(cls, value):
+        from pkas.query_expansion import terms_for
+
+        return terms_for("", value)
 
 
 def unified_search(system, request: UnifiedSearchRequest) -> dict:
@@ -53,6 +61,11 @@ def unified_search(system, request: UnifiedSearchRequest) -> dict:
             include_task_records=False,
             retrieval_mode=request.retrieval_mode,
             **({"verify_graph": True} if request.claims else {}),
+            **({"search_terms": request.search_terms} if request.search_terms
+               and request.scopes == ["files"] and not request.subject and not request.claims
+               and not request.include_restricted and request.domain in (None, "work")
+               and request.retrieval_mode == "ab" else {}),
+            **({"disable_retry": True} if request.subject or request.scopes != ["files"] else {}),
         )
         mode = response.mode
         health = asdict(response.health) if response.health else None
@@ -153,6 +166,7 @@ def unified_search(system, request: UnifiedSearchRequest) -> dict:
         "project_links": projects,
         "practice_links": links,
         "practice_state": state,
+        "expansion": getattr(response, "expansion", {}) if "files" in request.scopes else {},
         "contract": "pkas.search.v1",
         "mode": mode,
         "health": health,

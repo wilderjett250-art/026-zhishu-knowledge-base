@@ -1457,6 +1457,24 @@ class Repository:
         title_bonus = 0.75 if normalized_query in re.sub(r"\W+", "", title.lower()) else 0.0
         return exact_bonus + title_bonus + overlap + min(0.25, max(0.0, -bm25_score / 100.0))
 
+    def search_hint_chunks(self, phrases, *, domain, workspace_path, limit):
+        """One bound FTS pass; no wildcard scan, file system, provider or chat lookup."""
+        if domain not in (None, "work"):
+            return []
+        groups = []
+        for phrase in phrases:
+            terms = [t for t in phrase.split() if len(t) >= 3]
+            if terms:
+                groups.append("(" + self._fts_expression(" ".join(terms)) + ")")
+        if not groups:
+            return []
+        rows = self._search_chunks_fts(
+            expression=" OR ".join(groups), domain="work", workspace_path=workspace_path,
+            limit=limit, include_restricted=False, include_codex_turns=False, broad=False,
+            query="", hints=phrases,
+        )
+        return rows
+
     def _search_chunks_fts(
         self,
         *,
@@ -1468,6 +1486,7 @@ class Repository:
         include_codex_turns: bool,
         broad: bool,
         query: str,
+        hints: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         if not expression:
             return []
@@ -1486,6 +1505,28 @@ class Repository:
         if not include_codex_turns:
             clauses.append("s.source_type <> 'codex-turn'")
         where_extra = "".join(f" AND {clause}" for clause in clauses)
+        if hints:
+            where_extra += (
+                " AND s.domain='work' AND s.privacy IN ('private','public','internal')"
+                " AND c.privacy IN ('private','public','internal')"
+                " AND s.source_type NOT LIKE 'wechat%' AND s.source_type NOT LIKE 'weflow%'"
+                " AND s.source_type NOT LIKE 'weport%'"
+            )
+            # FTS5 trigrams cannot anchor two-character labels. Never silently
+            # drop a short qualifier in a phrase with a longer anchor.
+            if any(len(t) < 3 for phrase in hints for t in phrase.split()):
+                checks = []
+                for phrase in hints:
+                    words = phrase.lower().split()
+                    if max(map(len, words), default=0) < 3:
+                        continue
+                    checks.append("(" + " AND ".join(
+                        "instr(lower(coalesce(c.title,'') || ' ' || c.text_content),?)>0"
+                        for _ in words
+                    ) + ")")
+                    params.extend(words)
+                if checks:
+                    where_extra += " AND (" + " OR ".join(checks) + ")"
         candidate_limit = min(100, max(limit, limit * 8)) if broad else limit
         params.append(candidate_limit)
         # Let FTS5 stream the same weighted BM25 order. CROSS JOIN keeps the
@@ -1509,6 +1550,8 @@ class Repository:
             with self.database.connect() as connection:
                 rows = [dict(row) for row in connection.execute(statement, params).fetchall()]
         except sqlite3.OperationalError:
+            if hints:
+                raise
             return []
         if broad:
             for row in rows:
@@ -1522,7 +1565,9 @@ class Repository:
         for row in rows:
             row.pop("ranking_text", None)
             self._annotate_evidence_status(row)
-            row["match_strategy"] = "broad_local" if broad else "strict_fts"
+            row["match_strategy"] = "local_hint" if hints else (
+                "broad_local" if broad else "strict_fts"
+            )
         return rows[:limit]
 
     def search(

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
+from pkas.code_recall import CodeRecall
 from pkas.graph_store import refresh, search_documents, search_projects
 from pkas.repository import Repository
 from pkas.reranker import Reranker, RerankError
@@ -55,6 +56,7 @@ class RetrievalResponse:
     warnings: list[str] = field(default_factory=list)
     health: RetrievalHealth | None = None
     project_links: list[dict[str, Any]] = field(default_factory=list)
+    expansion: dict[str, Any] = field(default_factory=dict)
 
 
 class RetrievalService:
@@ -66,6 +68,7 @@ class RetrievalService:
         machine_catalog: Any | None = None,
     ) -> None:
         self.repository = repository
+        self.code_recall = CodeRecall()
         self.vector_index = vector_index
         self.reranker = reranker
         self.machine_catalog = machine_catalog
@@ -427,7 +430,10 @@ class RetrievalService:
         else:
             top = results[0]
             top_channels = set(top.get("retrieval_channels", []))
-            if top.get("rerank_score") is not None and float(top["rerank_score"]) < 0.15:
+            if top_channels == {"rewrite"}:
+                sufficiency = "partial"
+                reasons.append("首条仅由补充词命中；请核对原问题的条件和原文。")
+            elif top.get("rerank_score") is not None and float(top["rerank_score"]) < 0.15:
                 sufficiency = "insufficient"
                 reasons.append("重排模型认为最高候选的相关度仍然很低。")
             elif (
@@ -481,6 +487,8 @@ class RetrievalService:
         include_task_records: bool = False,
         retrieval_mode: RetrievalMode = "ab",
         verify_graph: bool = False,
+        search_terms: list[str] | None = None,
+        disable_retry: bool = False,
     ) -> RetrievalResponse:
         query_plan = self._plan_query(query, limit)
         candidate_limit = query_plan.candidate_limit
@@ -677,6 +685,47 @@ class RetrievalService:
                 )
             except (sqlite3.Error, OSError, ValueError, RuntimeError):
                 warnings.append("项目关联暂不可用，已保留原检索结果。")
+        expansion = {}
+        if (retrieval_mode == "ab" and not verify_graph and not disable_retry
+                and not include_restricted and not include_task_records
+                and domain in (None, "work")):
+            from pkas.query_expansion import LOCK, fuse_sources, retry_keys, terms_for
+
+            hints = terms_for(query, search_terms)
+            if LOCK.search(query):
+                if hints:
+                    expansion = {"state": "qualified", "hits": 0}
+            else:
+                keys = hints or (retry_keys(query) if not candidates else [])
+                if keys:
+                    try:
+                        extra = self.repository.search_hint_chunks(
+                            keys, domain=domain, workspace_path=workspace_path,
+                            limit=min(30, candidate_limit),
+                        )
+                        chunk_candidate_count += len({
+                            x["chunk_id"] for x in extra if x["chunk_id"] not in merged
+                        })
+                        candidates = fuse_sources(candidates, extra)
+                        expansion = {"state": "suggested" if hints else "retry",
+                                     "hits": len(extra), "terms": len(keys)}
+                    except (sqlite3.Error, OSError, ValueError):
+                        expansion = {"state": "failed", "hits": 0}
+                        warnings.append("本机补查失败，已保留原检索结果。")
+                elif (workspace_path is None
+                      and isinstance(self.repository, Repository) and candidates
+                      and candidates[0].get("match_strategy") == "broad_local"
+                      and all(row.get("graph_constrained") for row in graph_items)
+                      and rerank_status != "applied"
+                      and re.search(r"[\u4e00-\u9fff]{2}", query)):
+                    try:
+                        extra = self.code_recall.search(self.repository, query)
+                        chunk_candidate_count += sum(x["chunk_id"] not in merged for x in extra)
+                        candidates = fuse_sources(candidates, extra)
+                        expansion = {"state": "code_terms", "hits": len(extra)}
+                    except (sqlite3.Error, OSError, ValueError):
+                        expansion = {"state": "failed", "hits": 0}
+                        warnings.append("源码补查失败，已保留原检索结果。")
         results = candidates[:limit]
         if expand_parent:
             for item in results:
@@ -727,6 +776,7 @@ class RetrievalService:
             warnings=list(dict.fromkeys(warnings)),
             health=health,
             project_links=project_links,
+            expansion=expansion,
         )
 
     def sync_vector_index(self, *, max_chunks: int | None = None) -> dict[str, Any]:

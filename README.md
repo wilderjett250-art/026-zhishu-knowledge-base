@@ -38,7 +38,9 @@ WeFlow 是独立的第三方项目，不包含在知域安装包中。知域检�
 
 Codex 接入需要单独配置。知域也提供受限的本机接口，方便其他支持 HTTP 的应用查询资料；这些接口默认不对局域网或公网开放。
 
-## 0.1.43 · 用日常说法查工作方法
+## 0.1.44 · 用日常说法查资料和工作方法
+
+问“网页怎么老是让我重新登录”，助手可以保留原话，另用“会话过期”“登录态失效”补查。知域合并同一来源的结果，保留原查询的首条证据。只靠补充词找到的资料，需要对照原文确认。
 
 向支持 MCP 的助手描述“付款后白屏，不知道该不该再点”，助手可用 `prepare_task_context` 在本机查找与重试、幂等和回执有关的方法。返回内容包括适用边界和核验办法，按需再取详情。需要先在本机收录相关方法；安装包不附带个人经验、聊天记录或私人 Skill。
 
@@ -49,6 +51,8 @@ Codex 接入需要单独配置。知域也提供受限的本机接口，方便�
 [Windows 安装与恢复](docs/windows-replication.md) · [定时同步](docs/scheduled-sync.md) · [系统架构](docs/architecture.md) · [聊天文件接入](docs/import-provider-contract.md)
 
 ## 设计参考
+
+补充检索词参考 [Query Rewriting](https://aclanthology.org/2023.emnlp-main.322/)，来源合并参考 [倒数排名融合](https://cormack.uwaterloo.ca/cormacksigir09-rrf.pdf)。[0.1.44 技术说明](docs/releases/0.1.44.md) 列出了本地补查的触发条件、图谱用途及评估边界。
 
 多检索键试验参考 [LongMemEval](https://arxiv.org/abs/2410.10813)；从失败现象提取可复用检查项的思路来自 [ReasoningBank](https://arxiv.org/abs/2509.25140)。参考 [SkillsBench](https://arxiv.org/abs/2602.12670) 和 [MemoryArena](https://arxiv.org/abs/2602.16313)，将检索命中与实际任务完成分开评估。
 
