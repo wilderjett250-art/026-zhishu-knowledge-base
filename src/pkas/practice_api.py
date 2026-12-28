@@ -151,7 +151,7 @@ def stage_example(code: str, action: ExampleRequest, store: PracticeLibrary = lo
 
 
 @router.post("/references/install")
-def install(store: PracticeLibrary = local_store):
+def install(action: ExampleRequest, store: PracticeLibrary = local_store):
     return _result(store.install(reference_cards()))
 
 

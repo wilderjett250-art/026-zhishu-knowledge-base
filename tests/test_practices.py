@@ -12,6 +12,14 @@ from pkas.practice_vectors import lookup, sync_practices
 from pkas.practices import Practice, PracticeLibrary
 
 
+def publish_fixture(lib, records):
+    rows = lib.install(records)
+    for row in rows:
+        assert not row["duplicate"] and row["stage"] == "candidate"
+        lib.review(row["uid"], "publish", "隔离测试审核")
+    return rows
+
+
 def sample(**overrides):
     return Practice(
         **(
@@ -38,7 +46,7 @@ def test_desktop_canonical_root_matches_mcp(tmp_path):
     desktop = PracticeLibrary(Path("\\\\?\\" + str(tmp_path)))
     local = PracticeLibrary(tmp_path)
     assert desktop.path == local.path
-    uid = desktop.install([("experience", sample())])[0]["uid"]
+    uid = publish_fixture(desktop, [("experience", sample())])[0]["uid"]
     assert local.detail(uid) == desktop.detail(uid)
     assert desktop.search("experience", "串口")[0]["uid"] == uid
     with pytest.raises(ValueError):
@@ -72,7 +80,11 @@ def test_version_and_visibility(tmp_path):
 
 def test_seeds_and_search(tmp_path):
     lib = PracticeLibrary(tmp_path)
-    assert len(lib.install(reference_cards())) == 5
+    candidates = lib.install(reference_cards())
+    assert len(candidates) == 5 and all(r["stage"] == "candidate" for r in candidates)
+    assert not lib.search("solution", "")
+    for candidate in candidates:
+        lib.review(candidate["uid"], "publish", "测试逐项核对")
     assert all(r["duplicate"] for r in lib.install(reference_cards()))
     rows = lib.search("solution", "weknora")
     assert rows[0]["project"] == "Tencent/WeKnora"
@@ -109,7 +121,16 @@ def test_mcp_and_local_review(test_settings, monkeypatch):
             ).status_code
             == 403
         )
-        assert client.post(root + "/references/install").is_success
+        result = client.post(root + "/references/install", json={"confirm": True})
+        assert result.is_success
+        assert not server.search_solutions("Qdrant")["data"]
+        assert client.post(root + "/references/install", json={}).status_code == 422
+        assert client.post(root + "/references/install", json={"confirm": False}).status_code == 422
+        for draft in result.json()["data"]:
+            assert draft["stage"] == "candidate"
+            assert client.post(root + "/review/" + draft["uid"], json={
+                "decision": "publish", "reason": "测试逐项确认"
+            }).is_success
         assert server.search_solutions("Qdrant")["data"]
         assert server.propose_solution(sample())["status"] == "error"
         assert server.propose_solution(sample(), True)["data"]["stage"] == "candidate"
@@ -151,7 +172,7 @@ def test_local_qdrant_rechecks_visibility(knowledge_system):
 
     idx.embedding = Local()
     idx._client = QdrantClient(":memory:")
-    uid = lib.install(
+    uid = publish_fixture(lib,
         [("experience", sample()), ("experience", sample(title="不可外发", privacy="restricted"))]
     )[0]["uid"]
     idx.settings.embedding_base_url = "https://example.invalid"
@@ -172,7 +193,7 @@ def test_local_qdrant_rechecks_visibility(knowledge_system):
 
 def test_long_queries_need_more_than_an_incidental_bigram(tmp_path):
     lib = PracticeLibrary(tmp_path)
-    lib.install(
+    publish_fixture(lib,
         [
             (
                 "experience",

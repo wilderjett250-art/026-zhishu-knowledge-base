@@ -104,9 +104,9 @@ export default function Practices({ refreshKey }: { refreshKey: number }) {
     setError(""); setMessage(""); setBusy(true);
     try {
       if (action === "install") {
-        const { data } = await post<{ duplicate: boolean }[]>(base + "/references/install", {});
-        setMessage("新增 " + data.filter(r => !r.duplicate).length + " 条开源参考，已有记录保持不变。");
-        change({ kind: "solution", stage: "published", q: "" });
+        const { data } = await post<{ duplicate: boolean }[]>(base + "/references/install", {confirm: true});
+        setMessage("新增 " + data.filter(r => !r.duplicate).length + " 条待审核参考。已有记录保持不变，请逐条审核后收录。");
+        change({ kind: "solution", stage: "candidate", q: "" });
       } else if (action === "sync") {
         const { data } = await post<number>(base + "/vectors/sync", {});
         setMessage("已同步 " + data + " 条本地向量。受限记录未参与。");
@@ -157,6 +157,7 @@ export default function Practices({ refreshKey }: { refreshKey: number }) {
       <article>{entry ? <>
         <small>{entry.project} · {basis[entry.basis]} · 依据可信度：{confidence[entry.confidence]} · {stages[entry.stage]}{entry.privacy === "restricted" && " · 受限"}</small>
         <h2>{entry.title}</h2>
+        {entry.reason === "指定资料首次整理" && <p role="note">旧版批量收录，没有逐条人工审核记录。可在下方停用；保留或收录不代表认可。</p>}
         <p>{entry.problem}</p>
         <div className="pd-method"><strong>原记录中的做法</strong><p>{entry.method}</p></div>
         {entry.stage === "published" && <Opinion key={entry.uid} entry={entry} saved={feedback => {
@@ -166,7 +167,7 @@ export default function Practices({ refreshKey }: { refreshKey: number }) {
         }}/>}
         <dl>{[["预期收益", entry.benefit], ["适用限制", entry.boundary], ["如何验证", entry.check],
           ["已有依据", entry.observation], ["来源", entry.source], ["版本", entry.version],
-          ["许可", entry.license], ["标签", entry.tags.join(" · ")], ["审核记录", entry.reason]]
+          ["许可", entry.license], ["标签", entry.tags.join(" · ")], ["审核记录", entry.reason === "指定资料首次整理" ? "" : entry.reason]]
           .map(([label, value]) => value && <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
         {(entry.stage === "candidate" || entry.stage === "published") && <details>
           <summary>{entry.stage === "published" ? "停用此条目" : entry.previous ? "审核修订 · 收录后将替换当前版本" : "审核条目"}</summary>
@@ -182,7 +183,7 @@ export default function Practices({ refreshKey }: { refreshKey: number }) {
     <details><summary>资料与索引管理</summary>
       <p>通过 MCP 提交脱敏草稿，在「待审核」中核对来源后收录。不会自动采集对话。内置参考来自公开项目，不包含个人记录。</p>
       <div className="pd-line">
-        <button disabled={busy} onClick={() => act("install")}>导入 5 条开源参考</button>
+        <button disabled={busy} onClick={() => act("install")}>将 5 条开源参考加入待审核</button>
         <button disabled={busy} onClick={() => act("sync")}>同步本机向量索引</button>
       </div>
     </details>

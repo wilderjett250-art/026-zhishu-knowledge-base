@@ -109,7 +109,11 @@ function App() {
     }
   }, [page]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    // Navigation already mounts these forms. Only a deliberate refresh should
+    // remount them, otherwise the first edit or confirmation can be lost.
+    if (page !== "import" && page !== "timeline") void refresh();
+  }, [page, refresh]);
 
   const run = async <T,>(job: () => Promise<Envelope<T>>, after?: (data: T) => void) => {
     setBusy(true);
@@ -121,7 +125,9 @@ function App() {
         text: guidance.length ? `${result.summary} · ${guidance.join(" · ")}` : result.summary,
       });
       after?.(result.data);
-      await refresh();
+      // These panels own their preview, confirmation token and selection.
+      // A keyed refresh here destroys the result immediately after receiving it.
+      if (page !== "import" && page !== "timeline") await refresh();
       return result;
     } catch (error) {
       setNotice({ status: "error", text: error instanceof Error ? error.message : "操作失败" });
@@ -133,6 +139,11 @@ function App() {
 
   const meta = pageMeta[page];
   const navigate = (nextPage: Page, foundationTab?: "intake") => {
+    if (nextPage !== page) {
+      setEvidence(null);
+      setNotice(null);
+      document.querySelector(".main-stage")?.scrollTo(0, 0);
+    }
     setPage(nextPage);
     const url = new URL(window.location.href);
     if (nextPage === "home") {

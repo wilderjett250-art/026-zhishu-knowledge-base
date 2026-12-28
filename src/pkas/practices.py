@@ -342,24 +342,9 @@ class PracticeLibrary:
             return not self._insert(db, "experience", item, initial=True)["duplicate"]
 
     def install(self, records):
-        """Trusted local import only. Never approve existing proposals implicitly."""
+        """Stage a batch atomically. Only explicit review may publish an entry."""
         with self._db(write=True) as db:
-            output = []
-            for kind, item in records:
-                record = self._insert(db, kind, item, initial=True)
-                if not record["duplicate"]:
-                    row = db.execute(
-                        "SELECT previous FROM practices WHERE uid=?", (record["uid"],)
-                    ).fetchone()
-                    if row["previous"] is None:
-                        db.execute(
-                            "UPDATE practices SET stage='published',reviewed=?,reason=? "
-                            "WHERE uid=?",
-                            (utc_now(), "指定资料首次整理", record["uid"]),
-                        )
-                        record["stage"] = "published"
-                output.append(record)
-            return output
+            return [self._insert(db, kind, item, initial=True) for kind, item in records]
 
     def search(
         self,

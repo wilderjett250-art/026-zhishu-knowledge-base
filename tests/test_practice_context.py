@@ -2,14 +2,14 @@
 
 import pytest
 from test_knowledge_graph import add, lookup
-from test_practices import sample
+from test_practices import publish_fixture, sample
 
 from pkas.practices import PracticeLibrary
 
 
 def test_opinion_is_explicit_atomic_and_version_bound(tmp_path):
     lib = PracticeLibrary(tmp_path)
-    uid = lib.install([("experience", sample(basis="experiment"))])[0]["uid"]
+    uid = publish_fixture(lib, [("experience", sample(basis="experiment"))])[0]["uid"]
     assert lib.detail(uid)["feedback"]["state"] == "unknown"
     with pytest.raises(ValueError):
         lib.rate(uid, "partial", "", 0)
@@ -47,7 +47,7 @@ def test_mcp_cards_are_not_evidence(knowledge_system, monkeypatch):
     s = knowledge_system
     monkeypatch.setattr(server, "system", lambda: s)
     lib = PracticeLibrary(s.settings.data_root)
-    a, b, _ = lib.install(
+    a, b, _ = publish_fixture(lib,
         [
             ("experience", sample()),
             ("solution", sample()),
@@ -85,7 +85,7 @@ def test_local_rating_route(test_settings):
 
     with TestClient(create_app(test_settings)) as c:
         lib = PracticeLibrary(test_settings.data_root)
-        uid = lib.install([("experience", sample())])[0]["uid"]
+        uid = publish_fixture(lib, [("experience", sample())])[0]["uid"]
         url = "/api/practices/opinion/" + uid
         body = dict(state="partial", scope="只限回环检查", revision=0)
         assert c.post(url, json=body, headers={"Origin": "https://invalid.test"}).status_code == 403
@@ -112,14 +112,14 @@ def test_vector_lifecycle_and_rollback(knowledge_system, monkeypatch, tmp_path):
         return np.tile(np.eye(1, 512), (len(texts), 1))
 
     monkeypatch.setattr(ctx.chat_local, "encode", vectors)
-    uid = lib.install([("experience", sample())])[0]["uid"]
-    lib.install([("experience", sample(title="隐私样本", privacy="restricted"))])
+    uid = publish_fixture(lib, [("experience", sample())])[0]["uid"]
+    publish_fixture(lib, [("experience", sample(title="隐私样本", privacy="restricted"))])
     draft = lib.propose("solution", sample(title="隐私样本"))["uid"]
     assert s.retrieval.refresh_graph()["practice_encoded"] == 1
     assert s.retrieval.refresh_graph()["practice_encoded"] == 0
     assert ctx.nearest(root, "传输无响应")["experience"] == [uid]
     lib.review(draft, "reject", "测试")
-    lib.install([("solution", sample())])
+    publish_fixture(lib, [("solution", sample())])
 
     def broken(*_):
         raise RuntimeError("interrupted")
