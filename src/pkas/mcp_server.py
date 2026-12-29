@@ -977,7 +977,8 @@ def save_customer_signal_candidate(
     "project 精确限定项目；budget_chars 仅限制 data 紧凑 JSON 字符数（800–5000），"
     "limit 1–6。仅查已收录、非受限条目，不查聊天、文件或云端，不执行任何内容。"
     "仅当用户希望对比跨场景做法时显式设置 include_transfer=true（实验选项）。"
-    "transfer 只迁移 apply 里的共同约束；先核 except，原场景操作不可照搬。"
+    "优先按本任务和直接证据判断。transfer 仅供事后复核，先核 except 再参考 apply。"
+    "不要将编号、指纹、投票或整个字典作为判断理由。缺少余量或直接来源时不附加。"
     "outcomes 仅为同版本同场景的显式验收记录，不证明正确。"
     "reference 不代表用户偏好，scope_only 仅限 scope，详情用 get_solution_detail。",
     annotations=READ_ONLY_TOOL,

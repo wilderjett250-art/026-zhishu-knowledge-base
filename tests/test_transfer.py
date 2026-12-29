@@ -65,6 +65,35 @@ def test_visual_exception_and_budget(tmp_path):
         assert _size(compare(tmp_path, QUESTION, semantic=False, budget_chars=budget)) <= budget
 
 
+def test_transfer_preserves_direct_methods_and_their_budget(tmp_path):
+    lib = PracticeLibrary(tmp_path)
+    visual(lib)
+    publish_fixture(lib, [("solution", sample(
+        title=QUESTION, check="核对面板", tags=["robot"], method="查看设备说明",
+    ))])
+    offered = False
+    for budget in (800, 1000, 1300, 2400, 5000):
+        for limit in (1, 3):
+            opts = dict(semantic=False, budget_chars=budget, limit=limit)
+            direct = prepare(tmp_path, QUESTION, **opts)
+            linked = compare(tmp_path, QUESTION, **opts)
+            assert _size(linked) <= budget
+            for card in linked["items"]:
+                offered |= bool(card.pop("transfer", None))
+            assert direct == linked
+    assert offered
+
+
+def test_unrelated_donor_cannot_replace_a_direct_hit(tmp_path):
+    from pkas.transfer import bridge
+
+    lib = PracticeLibrary(tmp_path)
+    visual(lib)
+    original = [{"uid": "separate", "title": "现场记录"}]
+    ranked, hints = bridge(lib, QUESTION, None, original)
+    assert ranked == original and not hints
+
+
 def test_scoped_receipt_withdrawal_and_stale_version(test_settings):
     from fastapi.testclient import TestClient
 

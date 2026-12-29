@@ -150,7 +150,7 @@ def _cues(rule, text):
 
 def bridge(lib: PracticeLibrary, query, project, ranked):
     """Transfer only a common constraint. Never inherit the donor's implementation."""
-    if project not in (None, METHODS):
+    if not ranked or project not in (None, METHODS):
         return ranked, {}
     candidates = []
     for rule in RULES:
@@ -179,13 +179,14 @@ def bridge(lib: PracticeLibrary, query, project, ranked):
 
         def priority(item, cues=cues, rule=rule):
             card = item[0]
-            return (-len(cues & _cues(rule, material(card))), prior.get(card["uid"], 200))
+            return (prior.get(card["uid"], 200), -len(cues & _cues(rule, material(card))))
 
         links.sort(key=priority)
         pair = next(
             (
                 (a, b)
                 for i, (a, _) in enumerate(links)
+                if a["uid"] in prior
                 for b, _ in links[i + 1 :]
                 if a["tags"][2] != b["tags"][2] and _facets(a) & _facets(b)
             ),
@@ -211,5 +212,4 @@ def bridge(lib: PracticeLibrary, query, project, ranked):
         "sources": [c["uid"] for c in (donor, other)],
         "outcomes": history,
     }
-    items = [donor, *(c for c in ranked if c["uid"] != donor["uid"])]
-    return items, {donor["uid"]: transfer}
+    return ranked, {donor["uid"]: transfer}

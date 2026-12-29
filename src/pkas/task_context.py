@@ -57,9 +57,6 @@ def prepare(root, query, *, project=None, budget_chars=2400, semantic=True, limi
         if retry:
             pack["terms"] = [*expansions, *retry]
             ranked = _rank(lib, query, project, retry, ())
-    analogies = {}
-    if include_transfer is True:
-        ranked, analogies = bridge(lib, query, project, ranked)
     for item in ranked:
         if len(pack["items"]) >= limit:
             pack["omitted"] = True
@@ -79,8 +76,6 @@ def prepare(root, query, *, project=None, budget_chars=2400, semantic=True, limi
                                     "boundary", "check")}
         opinion = item["feedback"]
         card["reuse"] = opinion["reuse"]
-        if item["uid"] in analogies:
-            card["transfer"] = analogies[item["uid"]]
         if opinion["scope"]:
             card["scope"] = opinion["scope"]
         if opinion["state"] == "approved" and len(full["method"]) <= 320:
@@ -98,13 +93,19 @@ def prepare(root, query, *, project=None, budget_chars=2400, semantic=True, limi
                     skills.append(name)
                     break
         trial = dict(pack, items=[*pack["items"], card], skills=skills)
-        if _size(trial) > budget_chars and "transfer" in card:
-            del card["transfer"]
-            trial["omitted"] = True
         if _size(trial) > budget_chars:
             pack["omitted"] = True
             continue
         pack = trial
         seen.add(identity)
         counts[kind] += 1
+    # Budget direct evidence first. An optional hint must never displace it.
+    if include_transfer is True and pack["items"]:
+        _, extra = bridge(lib, query, project, pack["items"])
+        for card in pack["items"]:
+            if card["uid"] in extra:
+                card["transfer"] = extra[card["uid"]]
+                if _size(pack) > budget_chars:
+                    del card["transfer"]
+                break
     return pack
