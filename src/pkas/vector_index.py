@@ -36,6 +36,12 @@ def _embedding_text(item: dict[str, Any]) -> str:
     labels = [str(item["title"])]
     if path_hint:
         labels.append(f"Source path: {path_hint}")
+    if item.get("source_type") in {"py", "js", "ts", "java", "tsx", "jsx"}:
+        from pkas.code_terms import symbol_label
+
+        label = symbol_label(item.get("locator") or "")
+        if label:
+            labels.append(f"Symbol: {label}")
     labels.append(str(item["text_content"]))
     return "\n".join(labels)
 

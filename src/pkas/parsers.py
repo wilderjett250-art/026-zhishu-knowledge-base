@@ -1,4 +1,4 @@
-import ast
+
 import csv
 import io
 import json
@@ -223,91 +223,42 @@ def _line_blocks(
     return blocks
 
 
-def _python_symbol_blocks(text: str) -> list[ParsedBlock] | None:
-    """Return non-overlapping top-level Python symbol regions when syntax is valid.
+def _symbol_blocks(text: str, extension: str) -> list[ParsedBlock] | None:
+    from pkas.code_structure import LANGUAGES, regions
 
-    The parser intentionally does not guess at malformed Python.  A syntax
-    error returns ``None`` so callers can retain the previous line-level,
-    lossless fallback instead of pretending that heuristic boundaries are AST
-    symbols.  Class bodies stay together: this avoids storing the same method
-    once as part of the class and once as a child symbol.
-    """
-    try:
-        tree = ast.parse(text)
-    except SyntaxError:
-        return None
-    lines = text.splitlines()
-    symbols = [
-        node
-        for node in tree.body
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-    ]
-    if not symbols or not lines:
-        return []
+    spans = regions(text, extension)
+    if not spans:
+        return spans
+    language = LANGUAGES[extension]
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    blocks = []
 
-    blocks: list[ParsedBlock] = []
-
-    def append_module_region(start: int, end: int) -> None:
+    def add(start, end, kind=None, name=None):
         if start > end:
             return
-        content = "\n".join(lines[start - 1 : end]).rstrip()
+        content = "\n".join(lines[start - 1:end]).rstrip()
         if not content.strip():
             return
-        blocks.append(
-            ParsedBlock(
-                kind="code",
-                text=content,
-                locator=f"python:module:{start}-{end}",
-                metadata={
-                    "language": "python",
-                    "code_region": "module",
-                    "line_start": start,
-                    "line_end": end,
-                },
-            )
-        )
+        data = dict(language=language, line_start=start, line_end=end)
+        if name:
+            data.update(symbol_kind=kind, symbol_name=name, symbol_boundary=True)
+            part = f"symbol:{kind}:{name}"
+        else:
+            data.update(code_region="module")
+            part = "module"
+        blocks.append(ParsedBlock(
+            kind="code-symbol" if name else "code", text=content,
+            locator=f"{language}:{part}:{start}-{end}", metadata=data,
+        ))
 
     cursor = 1
-    for node in symbols:
-        node_start = int(getattr(node, "lineno", cursor) or cursor)
-        decorators = getattr(node, "decorator_list", ())
-        if decorators:
-            node_start = min(
-                [node_start, *[int(getattr(item, "lineno", node_start)) for item in decorators]]
-            )
-        node_end = int(getattr(node, "end_lineno", node_start) or node_start)
-        node_start = max(cursor, node_start)
-        node_end = max(node_start, min(len(lines), node_end))
-        append_module_region(cursor, node_start - 1)
-        content = "\n".join(lines[node_start - 1 : node_end]).rstrip()
-        if content.strip():
-            symbol_kind = (
-                "class"
-                if isinstance(node, ast.ClassDef)
-                else "async_function"
-                if isinstance(node, ast.AsyncFunctionDef)
-                else "function"
-            )
-            symbol_name = str(getattr(node, "name", "anonymous"))
-            blocks.append(
-                ParsedBlock(
-                    kind="code-symbol",
-                    text=content,
-                    locator=(
-                        f"python:symbol:{symbol_kind}:{symbol_name}:{node_start}-{node_end}"
-                    ),
-                    metadata={
-                        "language": "python",
-                        "symbol_name": symbol_name,
-                        "symbol_kind": symbol_kind,
-                        "line_start": node_start,
-                        "line_end": node_end,
-                        "symbol_boundary": True,
-                    },
-                )
-            )
-        cursor = max(cursor, node_end + 1)
-    append_module_region(cursor, len(lines))
+    for start, end, kind, name in spans:
+        if not cursor <= start <= end <= len(lines):
+            return None
+        add(cursor, start - 1)
+        add(start, end, kind, name)
+        cursor = end + 1
+    add(cursor, len(lines))
     return blocks
 
 
@@ -2286,19 +2237,21 @@ def parse_native_file(path: Path) -> ParsedDocument:
         mime_type = mimetypes.guess_type(path.name)[0] or "text/plain"
         is_code = extension in CODE_TEXT_EXTENSIONS
         metadata: dict[str, Any] = {}
-        if extension == ".py":
-            symbols = _python_symbol_blocks(text)
-            if symbols is None:
-                metadata["code_structure"] = "line_fallback_syntax_error"
-                blocks = _line_blocks(text, prefix="line", preserve_indentation=True)
-            elif symbols:
-                metadata["code_structure"] = "python_ast_top_level_symbols"
-                metadata["code_symbol_count"] = sum(
-                    block.kind == "code-symbol" for block in symbols
+        if extension in {".py", ".java", ".js", ".ts", ".jsx", ".tsx"}:
+            symbols = _symbol_blocks(text, extension)
+            if symbols:
+                has_methods = any("." in b.metadata.get("symbol_name", "") for b in symbols)
+                metadata["code_structure"] = (
+                    "braced_declarations" if extension != ".py" else
+                    "python_ast_methods" if has_methods else "python_ast_top_level_symbols"
                 )
+                metadata["code_symbol_count"] = sum(b.kind == "code-symbol" for b in symbols)
                 blocks = symbols
             else:
-                metadata["code_structure"] = "line_fallback_no_top_level_symbol"
+                metadata["code_structure"] = (
+                    "line_fallback_syntax_error" if symbols is None else
+                    "line_fallback_no_top_level_symbol"
+                )
                 blocks = _line_blocks(text, prefix="line", preserve_indentation=True)
         else:
             blocks = _line_blocks(

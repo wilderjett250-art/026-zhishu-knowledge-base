@@ -372,17 +372,10 @@ def chunk_document(
         if profile == "code" and bool(block.metadata.get("symbol_boundary")):
             flush()
             if len(text) > target:
-                step = max(1, target - resolved_overlap)
-                for offset in range(0, len(text), step):
-                    segment = text[offset : offset + target]
-                    append(
-                        segment,
-                        f"{block.locator}/chars:{offset}-{offset + len(segment)}",
-                        [block_sequence],
-                        chunk_kind="code-symbol-fragment",
-                    )
-                    if offset + target >= len(text):
-                        break
+                from pkas.code_structure import fragments
+
+                for segment, part in fragments(text, block.locator, target):
+                    append(segment, part, [block_sequence], chunk_kind="code-symbol-fragment")
             else:
                 append(
                     text,

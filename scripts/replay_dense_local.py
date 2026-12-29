@@ -59,7 +59,8 @@ class LocalEncoder:
 
 def calibrate(db, client, encoder):
     samples = db.execute("""
-        SELECT c.title,c.text_content,s.original_uri,v.content_hash,v.point_id
+        SELECT c.title,c.text_content,c.locator,s.source_type,s.original_uri,
+               v.content_hash,v.point_id
         FROM vector_index_state v JOIN chunks c ON c.id=v.chunk_id
         JOIN sources s ON s.id=c.source_id
         WHERE v.collection_name=? AND v.model=? AND v.provider=?

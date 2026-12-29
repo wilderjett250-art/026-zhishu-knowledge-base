@@ -93,23 +93,15 @@ def test_python_ast_symbol_chunks_keep_top_level_functions_separate(
     parsed = parse_file(path, settings=test_settings)
     chunks = chunk_document(parsed, max_chars=500)
 
-    assert [block.kind for block in parsed.blocks] == [
-        "code",
-        "code-symbol",
-        "code-symbol",
-        "code-symbol",
-    ]
+    assert [block.kind for block in parsed.blocks] == ["code"] + ["code-symbol"] * 4
     assert [block.metadata.get("symbol_name") for block in parsed.blocks[1:]] == [
         "first",
         "Worker",
+        "Worker.run",
         "second",
     ]
-    assert [chunk["chunk_kind"] for chunk in chunks] == [
-        "code",
-        "code-symbol",
-        "code-symbol",
-        "code-symbol",
-    ]
+    assert "def run" not in parsed.blocks[2].text
+    assert [chunk["chunk_kind"] for chunk in chunks] == ["code"] + ["code-symbol"] * 4
     assert all(
         not ("def first" in chunk["text"] and "async def second" in chunk["text"])
         for chunk in chunks

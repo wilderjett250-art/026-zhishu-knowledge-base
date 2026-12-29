@@ -311,6 +311,8 @@ class RetrievalService:
             )
         return list(grouped.values())
 
+
+
     def _apply_rerank(
         self,
         query: str,
@@ -648,6 +650,22 @@ class RetrievalService:
                 )
             )
         streams.append(("vector", semantic_items))
+        symbol_failed = False
+        if (retrieval_mode == "ab" and domain in (None, "work") and not include_restricted
+                and not verify_graph and not disable_retry and not include_task_records
+                and isinstance(self.repository, Repository)):
+            from pkas.code_terms import search_symbols
+            from pkas.query_expansion import LOCK
+
+            if not LOCK.search(query):
+                try:
+                    symbols = search_symbols(self.repository, query, workspace_path)
+                    if symbols:
+                        channel_weights["symbol"] = channel_weights["fts"]
+                        streams.append(("symbol", symbols))
+                except (sqlite3.Error, OSError, ValueError):
+                    symbol_failed = True
+                    warnings.append("源码符号查询失败，已保留其他检索结果。")
         for channel, items in streams:
             for rank, item in enumerate(items, start=1):
                 key = str(item.get("chunk_id") or item.get("source_id") or item.get("document_id"))
@@ -668,6 +686,8 @@ class RetrievalService:
                     target.update(item)
                     if vector_score is not None:
                         target["vector_score"] = vector_score
+                elif channel == "symbol":
+                    target["symbol_match"] = item["symbol_match"]
                 elif "vector_score" in item:
                     target["vector_score"] = item["vector_score"]
         candidates = list(merged.values())
@@ -683,8 +703,15 @@ class RetrievalService:
         )
         if semantic_items and 0 < head_depth < candidate_limit and candidates:
             self._preserve_precision_head(candidates, head_depth, channel_weights)
+        if (retrieval_mode == "ab" and not verify_graph and not disable_retry
+                and not include_restricted and not include_task_records
+                and domain in (None, "work")):
+            from pkas.code_terms import prefer_declarations
+
+            prefer_declarations(candidates, query)
         chunk_candidate_count = len(candidates)
         candidates = self._collapse_sources(candidates)
+
         rerank_status: RerankStatus = "not_needed"
         rerank_warning = None
         rerank_candidate_count = 0
@@ -758,6 +785,8 @@ class RetrievalService:
                     except (sqlite3.Error, OSError, ValueError):
                         expansion = {"state": "failed", "hits": 0}
                         warnings.append("源码补查失败，已保留原检索结果。")
+        if symbol_failed:
+            expansion["state"] = "failed"
         results = candidates[:limit]
         if expand_parent:
             for item in results:
