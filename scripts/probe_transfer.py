@@ -32,6 +32,22 @@ def prompt(q, choices, skill, hints):
     return text + "<|im_end|>\n<|im_start|>assistant\n"
 
 
+def decide(model, ids, tokens):
+    from llama_cpp import llama_get_logits_ith
+
+    model.reset()
+    model.eval(tokens)
+    # In 0.3.38 the python .scores buffer isn't populated unless logits_all=True.
+    # Read the final decoded position, not the unused end of the context window.
+    last = llama_get_logits_ith(model._ctx.ctx, -1)
+    if not last:
+        raise ValueError("No decoded logits")
+    scores = [last[x[0]] for x in ids]
+    if not np.all(np.isfinite(scores)) or np.ptp(scores) < 1e-6:
+        raise ValueError("Invalid scores")
+    return "ABC"[int(np.argmax(scores))]
+
+
 def infer(args):
     from llama_cpp import Llama
 
@@ -45,12 +61,20 @@ def infer(args):
     ids = [model.tokenize(k.encode(), add_bos=False) for k in "ABC"]
     if any(len(x) != 1 for x in ids):
         raise ValueError("Nonatomic labels")
+    for wanted in "ABC":
+        control = prompt(f"直接选择字母 {wanted}。", list("ABC"), "", "")
+        tokens = model.tokenize(control.encode(), add_bos=False, special=True)
+        if decide(model, ids, tokens) != wanted:
+            raise ValueError("Failed label calibration")
+    print("Label calibration passed", flush=True)
     for arm in args.arms:
         rows = []
         for name, q, *choices in tasks:
             ctx = {}
             if arm in "CD":
-                ctx = prepare(args.root, q, project="Skill 专业方法", limit=3, budget_chars=1300)
+                opts = {"include_transfer": True} if arm == "D" else {}
+                ctx = prepare(args.root, q, project="Skill 专业方法", limit=3, budget_chars=1300,
+                              **opts)
                 if ctx["mode"] != "local_hybrid":
                     raise ValueError("Missing local embeddings")
             hints = "\n".join(
@@ -62,15 +86,12 @@ def infer(args):
             tokens = model.tokenize(raw.encode(), add_bos=False, special=True)
             if len(tokens) >= 2048:
                 raise ValueError("Exceeded budget")
-            model.reset()
-            model.eval(tokens)
-            scores = model.scores[-1, [x[0] for x in ids]]
-            if not np.all(np.isfinite(scores)):
-                raise ValueError("Invalid scores")
-            rows.append([name, "ABC"[int(np.argmax(scores))], len(tokens)])
+            rows.append([name, decide(model, ids, tokens), len(tokens)])
             if len(rows) % 30 == 0:
                 print(arm, len(rows), flush=True)
-        output = {"tasks": TASKS, "model": WEIGHTS, "arm": arm,
+        if len({row[1] for row in rows}) == 1:
+            raise ValueError("All decisions identical; inspect the run")
+        output = {"tasks": TASKS, "model": WEIGHTS, "arm": arm, "calibrated": True,
                   "skill": hashlib.sha256(skill.encode()).hexdigest(), "rows": rows}
         with (args.out / f"{arm}.json").open("x", encoding="utf-8") as handle:
             json.dump(output, handle)
@@ -80,5 +101,5 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     for opt in ("root", "model", "skill", "out"):
         cli.add_argument("--" + opt, required=True, type=Path)
-    cli.add_argument("--arms", choices=["ABC", "D", "ABCD"], default="ABCD")
+    cli.add_argument("--arms", choices=["ABC", "D"], required=True)
     infer(cli.parse_args())

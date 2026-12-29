@@ -6,6 +6,7 @@ import re
 from pkas.practice_context import nearest
 from pkas.practices import PracticeLibrary
 from pkas.query_expansion import alternatives, routes, terms_for
+from pkas.transfer import bridge
 
 
 def _size(obj):
@@ -26,7 +27,7 @@ def _rank(lib, query, project, expansions, ids):
 
 
 def prepare(root, query, *, project=None, budget_chars=2400, semantic=True, limit=5,
-            search_terms=None):
+            search_terms=None, include_transfer=False):
     query = query.strip()
     if not query or len(query) > 500 or "\x00" in query or not 800 <= budget_chars <= 5000:
         raise ValueError("invalid task or budget")
@@ -56,6 +57,9 @@ def prepare(root, query, *, project=None, budget_chars=2400, semantic=True, limi
         if retry:
             pack["terms"] = [*expansions, *retry]
             ranked = _rank(lib, query, project, retry, ())
+    analogies = {}
+    if include_transfer is True:
+        ranked, analogies = bridge(lib, query, project, ranked)
     for item in ranked:
         if len(pack["items"]) >= limit:
             pack["omitted"] = True
@@ -75,6 +79,8 @@ def prepare(root, query, *, project=None, budget_chars=2400, semantic=True, limi
                                     "boundary", "check")}
         opinion = item["feedback"]
         card["reuse"] = opinion["reuse"]
+        if item["uid"] in analogies:
+            card["transfer"] = analogies[item["uid"]]
         if opinion["scope"]:
             card["scope"] = opinion["scope"]
         if opinion["state"] == "approved" and len(full["method"]) <= 320:
@@ -92,6 +98,9 @@ def prepare(root, query, *, project=None, budget_chars=2400, semantic=True, limi
                     skills.append(name)
                     break
         trial = dict(pack, items=[*pack["items"], card], skills=skills)
+        if _size(trial) > budget_chars and "transfer" in card:
+            del card["transfer"]
+            trial["omitted"] = True
         if _size(trial) > budget_chars:
             pack["omitted"] = True
             continue

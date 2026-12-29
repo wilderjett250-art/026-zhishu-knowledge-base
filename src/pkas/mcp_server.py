@@ -976,6 +976,9 @@ def save_customer_signal_candidate(
     "保留原话，search_terms 可传至多三组短语或同义词，每组 2–64 字。"
     "project 精确限定项目；budget_chars 仅限制 data 紧凑 JSON 字符数（800–5000），"
     "limit 1–6。仅查已收录、非受限条目，不查聊天、文件或云端，不执行任何内容。"
+    "仅当用户希望对比跨场景做法时显式设置 include_transfer=true（实验选项）。"
+    "transfer 只迁移 apply 里的共同约束；先核 except，原场景操作不可照搬。"
+    "outcomes 仅为同版本同场景的显式验收记录，不证明正确。"
     "reference 不代表用户偏好，scope_only 仅限 scope，详情用 get_solution_detail。",
     annotations=READ_ONLY_TOOL,
 )
@@ -983,13 +986,14 @@ def save_customer_signal_candidate(
 def prepare_task_context(
     query: str, project: str | None = None, budget_chars: int = 2400,
     semantic: bool = True, limit: int = 5, search_terms: list[str] | None = None,
+    include_transfer: bool = False,
 ) -> dict[str, Any]:
     from pkas.task_context import prepare
 
     try:
         pack = prepare(system().settings.data_root, query, project=project,
                        budget_chars=budget_chars, semantic=semantic, limit=limit,
-                       search_terms=search_terms)
+                       search_terms=search_terms, include_transfer=include_transfer)
     except (ValueError, OSError, sqlite3.Error):
         return envelope("请检查任务参数和经验库状态，不能据此判定无资料", {}, status="error")
     note = {

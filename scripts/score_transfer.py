@@ -15,6 +15,8 @@ def score(root):
     correct, costs, skills = {}, {}, set()
     for arm in "ABCD":
         data = json.loads((root / f"{arm}.json").read_text("utf-8"))
+        if data.get("calibrated") is not True:
+            raise ValueError("Missing calibration")
         skills.add(data["skill"])
         rows = data["rows"]
         if (data["tasks"], data["model"], data["arm"]) != (TASKS, WEIGHTS, arm) or (

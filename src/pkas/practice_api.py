@@ -1,5 +1,6 @@
 """Only the local management surface can publish/reject proposals."""
 
+import sqlite3
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -54,6 +55,28 @@ class Review(BaseModel):
 
 def _result(data):
     return {"status": "success", "summary": "操作完成", "data": data}
+
+
+class Observation(BaseModel, extra="forbid"):
+    principle: str = Field(pattern="^[a-z]{2,24}$")
+    revision: str = Field(pattern="^[a-f0-9]{20}$")
+    target: str = Field(pattern="^[a-z]{2,16}$")
+    verdict: Literal["pass", "fail", "withdraw"]
+    receipt: str = Field(pattern="^[a-f0-9]{64}$")
+
+
+@router.post("/transfer/observations")
+def note_outcome(event: Observation, lib: PracticeLibrary = local_store):
+    """Explicit local QA results only. A receipt hashes a test report, not a prompt."""
+    from pkas.transfer import record
+
+    try:
+        return _result(record(lib, event.principle, event.revision, event.target,
+                              event.verdict, event.receipt))
+    except ValueError as exc:
+        raise HTTPException(409, "请核对适用领域和当前方法版本") from exc
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, "无法保存验收记录") from exc
 
 
 @router.get("")
