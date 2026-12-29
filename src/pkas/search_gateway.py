@@ -32,6 +32,7 @@ class UnifiedSearchRequest(BaseModel):
     claims: list[CitedClaim] | None = Field(default=None, min_length=1, max_length=30)
     search_terms: list[str] = Field(default_factory=list, max_length=3)
     wide_candidates: bool = Field(default=False, description="仅工作文件混合复查时扩大候选池")
+    product_docs: bool = False
 
     @field_validator("search_terms")
     @classmethod
@@ -44,6 +45,19 @@ class UnifiedSearchRequest(BaseModel):
 def unified_search(system, request: UnifiedSearchRequest) -> dict:
     if not request.query.strip():
         raise ValueError("请输入有效关键词")
+    from pkas import product_reference
+
+    if request.product_docs and not product_reference.applicable(request):
+        raise ValueError("版本资料仅用于知域本项目的非受限工作文件查询")
+    if product_reference.applicable(request) and (
+        request.product_docs or not system.repository.source_ids_for_workspace(
+            request.workspace_path, domain=request.domain, include_restricted=False
+        )
+    ):
+        began = time.monotonic()
+        doc_result = product_reference.response(request)
+        doc_result["elapsed_ms"] = round((time.monotonic() - began)*1000)
+        return doc_result
     if request.claims is not None:
         # Verification always obtains its own evidence; never transmit the draft.
         request = request.model_copy(update={"retrieval_mode": "a", "rerank_mode": "never"})

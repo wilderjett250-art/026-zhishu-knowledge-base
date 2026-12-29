@@ -84,7 +84,27 @@ def refresh_vectors(db, root, has_library):
     return "ready", count
 
 
-def nearest(root, query, project=None):
+def rank_views(scores):
+    """Original neighbours first. A reformulation is never a query on its own."""
+    raw = scores[0]
+    floor = max(0.55, float(raw.max()) - 0.08)
+    order = np.argsort(-raw, kind="stable")
+    yield from (i for i in order if raw[i] >= floor)
+    if len(scores) == 1:
+        return
+    # Only the strongest suggestion of a second view can rescue a near miss.
+    # Never import the remaining neighbours of a possibly ambiguous hint.
+    hints = scores[1:]
+    candidates = []
+    for hint in hints:
+        i = int(hint.argmax())
+        if i in order[:10] and floor - 0.08 <= raw[i] < floor and hint[i] >= 0.55:
+            candidates.append((raw[i] + hint[i], i))
+    if candidates:
+        yield max(candidates)[1]
+
+
+def nearest(root, query, project=None, *, hints=()):
     from pkas.graph_store import _attach, _reader, graph_path
 
     root = practice_root(root)
@@ -107,17 +127,20 @@ def nearest(root, query, project=None):
     views = VIEWS if rows[0][3] == MULTI_MODEL else 1
     if any(not r[2] or len(r[2]) != views * DIM * 4 for r in rows):
         raise ValueError("Incomplete local index")
-    q = chat_local.encode(model, [query])[0]
+    q = chat_local.encode(model, [query, *hints])
     matrix = np.frombuffer(b"".join(r[2] for r in rows), dtype="<f4")
-    scores = (matrix.reshape(-1, DIM) @ q).reshape(-1, views).max(axis=1)
+    scores = (q @ matrix.reshape(-1, DIM).T).reshape(len(q), -1, views).max(axis=2)
     if not np.isfinite(scores).all():
         raise ValueError("Invalid cosine score")
     # Absolute floor + neighbourhood: do not fill up to K on unrelated queries.
-    cutoff = max(0.55, float(max(scores)) - 0.08)
     ids = {"experience": [], "solution": [], None: []}
-    for i in np.argsort(-scores, kind="stable"):
+    strong = max(0.55, float(scores[0].max()) - 0.08)
+    for i in rank_views(scores):
         uid, kind, _, _ = rows[i]
-        if scores[i] >= cutoff and len(ids[kind]) < 10:
+        if len(ids[kind]) < 10:
+            if hints and scores[0, i] < strong:
+                ids["corroborated"] = uid
+                continue
             ids[kind].append(uid)
             ids[None].append(uid)
     return ids

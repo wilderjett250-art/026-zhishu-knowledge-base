@@ -116,13 +116,18 @@ def _fact(quote):
 
 
 def guard(system, groups, *, restricted, subject=None, claims=None):
+    return check_originals(_originals(system, groups, restricted), subject, claims)
+
+
+def check_originals(originals, subject=None, claims=None):
+    """Internal only: verified originals from a trusted local source."""
     quotes = {}
     facts = defaultdict(lambda: defaultdict(list))
     subject = (subject or "").strip()
     # A verbose first document must not spend the whole evidence budget.
     # Group by source (not chunk), keeping sentence offsets and evidence IDs intact.
     sources = defaultdict(dict)
-    for ref, body, limit in _originals(system, groups, restricted):
+    for ref, body, limit in originals:
         group = ("file", ref["source_id"]) if "source_id" in ref else ("chat", ref["message_id"])
         if len(sources.get(group, ())) >= 120:
             continue
