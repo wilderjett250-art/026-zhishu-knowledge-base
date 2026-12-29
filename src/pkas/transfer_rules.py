@@ -143,3 +143,20 @@ FACETS = {
     "顺序": "顺序|顺次|时序|时间|时机|步骤",
     "恢复": "恢复|重新打开|持久化|重放",
 }
+
+# The second source must support a property of this principle. "Check it"
+# alone is not evidence that two unrelated operations are interchangeable.
+SUPPORT = {
+    "signal": {"可见性", "状态"},
+    "identity": {"标识", "依据"},
+    "effect": {"标识", "状态", "恢复"},
+    "evidence": {"依据", "边界"},
+    "context": {"边界", "依据", "保留"},
+    "lineage": {"标识", "状态", "依据"},
+    "measure": {"边界", "依据", "顺序"},
+    "bound": {"边界", "标识", "可见性"},
+    "scale": {"依据", "边界", "保留"},
+    "persistence": {"恢复", "保留"},
+    "fidelity": {"边界", "保留", "依据"},
+    "continuity": {"顺序", "状态"},
+}

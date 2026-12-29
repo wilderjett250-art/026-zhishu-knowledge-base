@@ -976,7 +976,9 @@ def save_customer_signal_candidate(
     "保留原话，search_terms 可传至多三组短语或同义词，每组 2–64 字。"
     "project 精确限定项目；budget_chars 仅限制 data 紧凑 JSON 字符数（800–5000），"
     "limit 1–6。仅查已收录、非受限条目，不查聊天、文件或云端，不执行任何内容。"
-    "仅当用户希望对比跨场景做法时显式设置 include_transfer=true（实验选项）。"
+    "普通生成不启用类比。需要对成品复核时，用原查询和相同范围另调 review_only=true，"
+    "只返回核对原则和出处，不写入评价。abstain 表示没有合适建议，budget 表示空间不足。"
+    "include_transfer=true 是原先的同包对照选项；review_only 优先。"
     "优先按本任务和直接证据判断。transfer 仅供事后复核，先核 except 再参考 apply。"
     "不要将编号、指纹、投票或整个字典作为判断理由。缺少余量或直接来源时不附加。"
     "outcomes 仅为同版本同场景的显式验收记录，不证明正确。"
@@ -987,22 +989,31 @@ def save_customer_signal_candidate(
 def prepare_task_context(
     query: str, project: str | None = None, budget_chars: int = 2400,
     semantic: bool = True, limit: int = 5, search_terms: list[str] | None = None,
-    include_transfer: bool = False,
+    include_transfer: bool = False, review_only: bool = False,
 ) -> dict[str, Any]:
     from pkas.task_context import prepare
 
     try:
         pack = prepare(system().settings.data_root, query, project=project,
                        budget_chars=budget_chars, semantic=semantic, limit=limit,
-                       search_terms=search_terms, include_transfer=include_transfer)
+                       search_terms=search_terms, include_transfer=include_transfer,
+                       review_only=review_only)
     except (ValueError, OSError, sqlite3.Error):
         return envelope("请检查任务参数和经验库状态，不能据此判定无资料", {}, status="error")
     note = {
         "no_library": "尚未建立经验库",
         "lexical_fallback": "向量未就绪，已用本地词项与图谱",
     }.get(pack["mode"])
+    summary = f"返回 {len(pack['items'])} 条方法或经验线索，不作为原文证据"
+    if review_only:
+        summary = {
+            "available": "先对照任务和原始证据，再核对例外。不自动改写结果",
+            "abstain": "没有合适的跨领域建议，沿用直接依据",
+            "budget": "空间不足以完整返回复核条件",
+            "unavailable": "经验库不可用，未执行复核",
+        }[pack["review_status"]]
     return envelope(
-        f"返回 {len(pack['items'])} 条方法或经验线索，不作为原文证据",
+        summary,
         pack, status="warning" if note else "success", next_actions=[note] if note else [],
     )
 

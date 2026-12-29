@@ -9,7 +9,7 @@ import sqlite3
 from contextlib import closing
 
 from pkas.practices import PracticeLibrary, opinion_reader
-from pkas.transfer_rules import FACETS, OPERATIONS, RULES
+from pkas.transfer_rules import FACETS, OPERATIONS, RULES, SUPPORT
 
 METHODS = "Skill 专业方法"
 # These describe the *target* medium, not the source's topic.
@@ -24,7 +24,10 @@ MEDIA = {
 
 def domain(text):
     scores = {k: len(_terms(rx, text)) for k, (_, rx) in MEDIA.items()}
-    return max(scores, key=scores.get) if any(scores.values()) else "other"
+    top = max(scores.values())
+    if not top or list(scores.values()).count(top) != 1:
+        return "other"
+    return max(scores, key=scores.get)
 
 
 def _eligible(lib):
@@ -110,7 +113,9 @@ def record(lib, name, revision, medium, verdict, receipt):
     if (
         not rule
         or medium not in (*MEDIA, "other")
-        or verdict not in ("pass", "fail", "withdraw")
+        or verdict not in (
+            "pass", "fail", "withdraw", "gain", "regression", "both_pass", "both_fail"
+        )
         or not re.fullmatch("[a-f0-9]{64}", receipt)
         or not lib.path.is_file()
     ):
@@ -129,10 +134,14 @@ def record(lib, name, revision, medium, verdict, receipt):
                 (revision, medium, receipt),
             )
         else:
+            previous = db.execute(
+                "SELECT verdict FROM events WHERE revision=? AND medium=? AND receipt=?",
+                (revision, medium, receipt),
+            ).fetchone()
+            if previous and previous[0] != verdict:
+                raise ValueError("Withdraw the old receipt first")
             db.execute(
-                "INSERT INTO events VALUES(?,?,?,?) "
-                "ON CONFLICT(revision,medium,receipt) "
-                "DO UPDATE SET verdict=excluded.verdict",
+                "INSERT OR IGNORE INTO events VALUES(?,?,?,?)",
                 (revision, medium, receipt, verdict),
             )
     return counts(lib, revision, medium)
@@ -148,19 +157,40 @@ def _cues(rule, text):
     return left | right if left and right and len(left | right) > 1 else set()
 
 
+def _target(rule, text):
+    """Don't join different requests, borrow a negated role or use one token twice."""
+    if re.search(rule.exception, text, re.I):
+        return set()
+    excluded = r"(?:不涉及|不考虑|无需|不讨论|不使用|禁止|忽略|排除)\s*(?:使用|考虑|判断)?"
+    if re.search(excluded + f"(?:{rule.subject}|{rule.relation})", text, re.I):
+        return set()
+    matches = []
+    for clause in re.split(r"[。！？!?;；\r\n]+", text):
+        cues = _cues(rule, clause)
+        if cues and any(
+            a.end() <= b.start() or b.end() <= a.start()
+            for a in re.finditer(rule.subject, clause, re.I)
+            for b in re.finditer(rule.relation, clause, re.I)
+        ):
+            matches.append(cues)
+    return max(matches, key=len, default=set())
+
+
 def bridge(lib: PracticeLibrary, query, project, ranked):
     """Transfer only a common constraint. Never inherit the donor's implementation."""
     if not ranked or project not in (None, METHODS):
         return ranked, {}
     candidates = []
     for rule in RULES:
-        cues = _cues(rule, query)
-        if cues and not re.search(rule.exception, query, re.I):
+        cues = _target(rule, query)
+        if cues:
             candidates.append((rule, cues))
     if not candidates:
         return ranked, {}
 
     medium = domain(query)
+    if medium == "other":
+        return ranked, {}
     pool = list(_eligible(lib))
     prior = {c["uid"]: i for i, c in enumerate(ranked)}
     best = None
@@ -174,7 +204,7 @@ def bridge(lib: PracticeLibrary, query, project, ranked):
         except (sqlite3.Error, OSError, ValueError):
             # An unreadable veto must not become an implicit permission to transfer.
             return ranked, {}
-        if history.get("fail", 0) > history.get("pass", 0):
+        if any(history.get(key) for key in ("fail", "regression", "both_fail")):
             continue
 
         def priority(item, cues=cues, rule=rule):
@@ -188,7 +218,8 @@ def bridge(lib: PracticeLibrary, query, project, ranked):
                 for i, (a, _) in enumerate(links)
                 if a["uid"] in prior
                 for b, _ in links[i + 1 :]
-                if a["tags"][2] != b["tags"][2] and _facets(a) & _facets(b)
+                if a["tags"][2] != b["tags"][2]
+                and SUPPORT[rule.name] & _facets(a) & _facets(b)
             ),
             None,
         )
@@ -196,7 +227,6 @@ def bridge(lib: PracticeLibrary, query, project, ranked):
             continue
         donor, second = pair
         weight = len(cues) + 1 / (1 + prior.get(donor["uid"], 200))
-        weight += min(0.2, 0.04 * (history.get("pass", 0) - history.get("fail", 0)))
         if best is None or weight > best[0]:
             best = weight, rule, version, donor, second, history
     if best is None:
@@ -208,7 +238,7 @@ def bridge(lib: PracticeLibrary, query, project, ranked):
         "target": medium,
         "apply": rule.invariant,
         "except": rule.limit,
-        "shared": sorted(_facets(donor) & _facets(other)),
+        "shared": sorted(SUPPORT[rule.name] & _facets(donor) & _facets(other)),
         "sources": [c["uid"] for c in (donor, other)],
         "outcomes": history,
     }

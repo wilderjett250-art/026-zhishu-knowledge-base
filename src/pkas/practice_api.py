@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from pkas.practice_seed import reference_cards
 from pkas.practice_vectors import sync_practices
@@ -57,24 +57,48 @@ def _result(data):
     return {"status": "success", "summary": "操作完成", "data": data}
 
 
-class Observation(BaseModel, extra="forbid"):
+class ReportKey(BaseModel, extra="forbid"):
     principle: str = Field(pattern="^[a-z]{2,24}$")
     revision: str = Field(pattern="^[a-f0-9]{20}$")
     target: str = Field(pattern="^[a-z]{2,16}$")
-    verdict: Literal["pass", "fail", "withdraw"]
     receipt: str = Field(pattern="^[a-f0-9]{64}$")
+
+
+class Observation(ReportKey):
+    verdict: Literal["pass", "fail", "withdraw"]
+
+
+class Comparison(ReportKey):
+    baseline: StrictBool
+    candidate: StrictBool
+
+
+@router.post("/transfer/comparisons")
+def note_comparison(event: Comparison, lib: PracticeLibrary = local_store):
+    """Explicit paired checks on one task, not votes or personal approval."""
+    verdict = {
+        (False, False): "both_fail",
+        (True, True): "both_pass",
+        (False, True): "gain",
+        (True, False): "regression",
+    }[event.baseline, event.candidate]
+    return _outcome(event, lib, verdict)
 
 
 @router.post("/transfer/observations")
 def note_outcome(event: Observation, lib: PracticeLibrary = local_store):
     """Explicit local QA results only. A receipt hashes a test report, not a prompt."""
+    return _outcome(event, lib, event.verdict)
+
+
+def _outcome(event: ReportKey, lib: PracticeLibrary, verdict: str):
     from pkas.transfer import record
 
     try:
         return _result(record(lib, event.principle, event.revision, event.target,
-                              event.verdict, event.receipt))
+                              verdict, event.receipt))
     except ValueError as exc:
-        raise HTTPException(409, "请核对适用领域和当前方法版本") from exc
+        raise HTTPException(409, "请核对领域、方法版本；变更已有结果须先撤回原回执") from exc
     except (sqlite3.Error, OSError) as exc:
         raise HTTPException(503, "无法保存验收记录") from exc
 

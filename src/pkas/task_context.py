@@ -27,7 +27,7 @@ def _rank(lib, query, project, expansions, ids):
 
 
 def prepare(root, query, *, project=None, budget_chars=2400, semantic=True, limit=5,
-            search_terms=None, include_transfer=False):
+            search_terms=None, include_transfer=False, review_only=False):
     query = query.strip()
     if not query or len(query) > 500 or "\x00" in query or not 800 <= budget_chars <= 5000:
         raise ValueError("invalid task or budget")
@@ -40,6 +40,8 @@ def prepare(root, query, *, project=None, budget_chars=2400, semantic=True, limi
     pack = dict(terms=expansions, mode="lexical_graph", skills=[], items=[], omitted=False)
     if not lib.path.is_file():
         pack["mode"] = "no_library"
+        if review_only:
+            pack.update(terms=[], review_status="unavailable")
         return pack
     ids = ()
     if semantic:
@@ -100,6 +102,17 @@ def prepare(root, query, *, project=None, budget_chars=2400, semantic=True, limi
         seen.add(identity)
         counts[kind] += 1
     # Budget direct evidence first. An optional hint must never displace it.
+    if review_only is True:
+        # The review has its own response budget, but exactly the same anchors.
+        _, extra = bridge(lib, query, project, pack["items"])
+        result = dict(mode=pack["mode"], terms=[], skills=[], items=[],
+                      omitted=False, review_status="abstain")
+        for uid, hint in extra.items():
+            trial = dict(result, items=[dict(uid=uid, transfer=hint)], review_status="available")
+            if _size(trial) <= budget_chars:
+                return trial
+            result.update(omitted=True, review_status="budget")
+        return result
     if include_transfer is True and pack["items"]:
         _, extra = bridge(lib, query, project, pack["items"])
         for card in pack["items"]:
