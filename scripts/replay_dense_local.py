@@ -1,7 +1,7 @@
 """Local BGE-M3 query encoder + read-only replay of the existing Qdrant collection.
 
 This development tool never calls a hosted model, syncs documents or writes a
-comparison report into the application. See docs/retrieval-comparison.md.
+comparison report into the application. See docs/retrieval-quality.md.
 """
 
 import argparse
@@ -26,6 +26,8 @@ from pkas.vector_index import QdrantVectorIndex, _content_hash, _embedding_text
 
 COLLECTION = "pkas_chunks_v1"
 WEIGHTS = "daec91ffb5dd0c27411bd71f29932917c49cf529a641d0168496c3a501e3062c"
+MODES = ("a", "b", "ab", "wide")
+PUBLIC_CATEGORIES = {"code", "project", "hardware", "business", "operations", "general", "table"}
 
 
 class LocalEncoder:
@@ -88,11 +90,80 @@ def calibrate(db, client, encoder):
     return {"anchors": len(scores), "min_cosine": round(min(scores), 6)}
 
 
-def measure(system, cases, mode):
+class ReplayRetrievalService(RetrievalService):
+    """Observe the initial candidate pool without changing depth or the production path."""
+
+    initial_sources: set[str] | None = None
+
+    def _collapse_sources(self, items):
+        rows = super()._collapse_sources(items)
+        self.initial_sources = {row["source_id"] for row in rows if row.get("source_id")}
+        return rows
+
+
+def hit_targets(ranks):
+    """One rank per original query, zero for an empty or unavailable result."""
+    total = len(ranks)
+    top3 = sum(1 <= rank <= 3 for rank in ranks)
+    top5 = sum(1 <= rank <= 5 for rank in ranks)
+    need3, need5 = (95 * total + 99) // 100, (99 * total + 99) // 100
+    return dict(
+        total=total, first=ranks.count(1), top3=top3, hits=top5,
+        need_top3=need3, need_top5=need5,
+        meets_targets=bool(total and top3 >= need3 and top5 >= need5),
+    )
+
+
+def gate(modes, total, stable):
+    """An unavailable channel is an invalid comparison, never a quality pass."""
+    if not stable or not modes or not total:
+        return "invalid"
+    for name, result in modes.items():
+        required = "lexical" if name == "a" else "found"
+        if result["total"] != total or result["statuses"].get(required) != total:
+            return "invalid"
+    if any(not result["meets_targets"] for result in modes.values()):
+        return "below_target"
+    return "pass" if set(modes) == set(MODES) else "partial"
+
+
+def by_category(cases, ranks):
+    # A custom label can include a project or a person's name. Don't print it.
+    groups = {}
+    for case, rank in zip(cases, ranks, strict=True):
+        key = case.get("category")
+        groups.setdefault(key if key in PUBLIC_CATEGORIES else "other", []).append(rank)
+    return {key: hit_targets(values) for key, values in groups.items()}
+
+
+def paired_hits(positions):
+    """Compare identical queries in memory. A union is an upper bound, not a route."""
+    pairs = {}
+    for k in (3, 5):
+        sets = {
+            lane: {i for i, rank in enumerate(ranks) if 0 < rank <= k}
+            for lane, ranks in positions.items()
+        }
+        reference = sets.get("ab")
+        pairs[f"top{k}"] = {
+            "union": len(set().union(*sets.values())),
+            "vs_ab": {} if reference is None else {
+                lane: {"gained": len(found - reference), "lost": len(reference - found)}
+                for lane, found in sets.items() if lane != "ab"
+            },
+        }
+    return pairs
+
+
+def measure(system, cases, mode, *, positions=None):
     statuses, graph = Counter(), Counter()
     elapsed, ranks = [], []
-    cited = 0
+    cited = cited_top3 = 0
+    misses = Counter()
+    service = getattr(system, "retrieval", None)
     for case in cases:
+        if isinstance(service, ReplayRetrievalService):
+            service.initial_sources = None
         start = monotonic()
         response = unified_search(system, UnifiedSearchRequest(
             query=case["query"], domain="work", limit=5, expand_parent=False,
@@ -109,14 +180,27 @@ def measure(system, cases, mode):
         statuses[state] += 1
         if state not in {"found", "lexical"}:
             ranks.append(0)
+            misses["channel_unavailable"] += 1
             continue
         expected = set(case["expected_source_ids"])
-        ids = [r["source_id"] for r in response["results"][:5] if r.get("source_id")]
+        ids = [r.get("source_id") for r in response["results"][:5]]
         quotes = {x.get("source_id") for x in response["grounding"]["evidence"]}
         ranks.append(next((j for j, sid in enumerate(ids, 1) if sid in expected), 0))
+        if not ranks[-1]:
+            pool = getattr(service, "initial_sources", None)
+            if pool is None:
+                misses["unobserved"] += 1
+            elif expected.intersection(pool):
+                misses["in_initial_pool"] += 1
+            else:
+                misses["outside_initial_pool"] += 1
+        cited_top3 += bool(expected.intersection(ids[:3], quotes))
         cited += bool(expected.intersection(ids, quotes))
-    return dict(hits=len(cases) - ranks.count(0), first=ranks.count(1), cited=cited,
-                statuses=dict(statuses), graph=dict(graph),
+    if positions is not None:
+        positions[mode] = ranks
+    return dict(**hit_targets(ranks), cited=cited, cited_top3=cited_top3,
+                statuses=dict(statuses), graph=dict(graph), misses=dict(misses),
+                by_category=by_category(cases, ranks),
                 mrr=round(sum(1.0 / i for i in ranks if i) / len(cases), 5),
                 p95_ms=round(sorted(elapsed)[math.ceil(.95 * len(cases)) - 1] * 1000))
 
@@ -126,6 +210,9 @@ def main():
     parser.add_argument("database", type=Path)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--digest", required=True)
+    parser.add_argument("--modes", nargs="+", choices=MODES, default=MODES)
+    parser.add_argument("--require-targets", action="store_true",
+                        help="要求四路都达到来源 Hit@3 ≥ 95%%、Hit@5 ≥ 99%%，未满足时退出 3")
     args = parser.parse_args()
     path, weights = args.database.resolve(strict=True), args.model.resolve(strict=True)
     if any(str(p).startswith(("//", "\\\\")) for p in (path, weights)):
@@ -153,7 +240,7 @@ def main():
         encoder = LocalEncoder(weights)
         index = QdrantVectorIndex(settings, store, repo, encoder)
         index._client = client
-        service = RetrievalService(repo, index)
+        service = ReplayRetrievalService(repo, index)
         system = SimpleNamespace(retrieval=service, repository=repo)
 
         def stamp():
@@ -169,16 +256,22 @@ def main():
         if not cases or digest != args.digest:
             raise ValueError("Different or empty work benchmark")
         stats = calibrate(monitor, client, encoder)
-        modes = {lane: measure(system, cases, lane) for lane in ("a", "b", "ab", "wide")}
+        positions = {}
+        modes = {lane: measure(system, cases, lane, positions=positions)
+                 for lane in dict.fromkeys(args.modes)}
         stable = before == stamp()
         index.close_coverage()
+        status = gate(modes, len(cases), stable)
         print(json.dumps(dict(total=len(cases), digest=digest, stable=stable,
-                              points=before[1], calibration=stats, modes=modes)))
-        if not stable or any(
-            r["statuses"].get("lexical" if name == "a" else "found") != len(cases)
-            for name, r in modes.items()
-        ):
+                              targets=len({sid for c in cases for sid in c["expected_source_ids"]}),
+                              human_eligible=sum(bool(c["review_eligible"]) for c in cases),
+                              source_hit_gate=status, points=before[1], calibration=stats,
+                              paired=paired_hits(positions) if status != "invalid" else None,
+                              modes=modes)))
+        if status == "invalid":
             raise SystemExit(2)
+        if args.require_targets and status != "pass":
+            raise SystemExit(3)
 
 
 if __name__ == "__main__":
