@@ -88,6 +88,10 @@ def measure(system, i, case):
             status = health["vector_state"] if lane != "a" else "ok"
             if lane == "rr" and status == "found":
                 status = health["rerank_status"]
+            if (lane in {"ab", "rr"} and
+                    (health.get("graph_state") in {"different_store", "failed"}
+                     or result.get("expansion", {}).get("state") == "failed")):
+                status = "incomplete"
             modes[lane] = dict(
                 top=[ordinal(x.get("source_id")) for x in result["results"]],
                 cite=[ordinal(x.get("source_id")) for x in result["grounding"]["evidence"]],
@@ -107,7 +111,7 @@ def compare(settings):
             db.execute("PRAGMA query_only=ON")
             yield db
 
-    database = SimpleNamespace(connect=connect)
+    database = SimpleNamespace(connect=connect, path=settings.database_path.resolve())
     repo = Repository(database, initialize=False)
     index = QdrantVectorIndex(settings, database, repo, SiliconFlowEmbeddingProvider(settings))
     reranker = SiliconFlowReranker(settings)

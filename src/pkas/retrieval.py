@@ -263,6 +263,29 @@ class RetrievalService:
         return lexical
 
     @staticmethod
+    def _preserve_precision_head(rows, depth, weights):
+        """Only the first lexical/semantic window may nominate the top hit.
+
+        Lower lexical ranks can supply corroboration for a source-code chunk
+        whose identifiers differ from the query. They should not replace a
+        direct lead. Vector retrieval already overfetches to 100 points.
+        """
+        def core(i):
+            item = rows[i]
+            votes = item["channel_ranks"]
+            score = sum(
+                weights[k] / (60 + rank) for k, rank in votes.items()
+                if k in weights and (k == "vector" or (
+                    rank <= depth and item.get("lexical_chunk_rank", rank) <= depth
+                ))
+            )
+            return score, item["local_tiebreaker"], item.get("vector_score", 0.0)
+
+        first = max(range(len(rows)), key=core)
+        if first:
+            rows.insert(0, rows.pop(first))
+
+    @staticmethod
     def _collapse_sources(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         grouped: dict[str, dict[str, Any]] = {}
         for item in items:
@@ -489,6 +512,7 @@ class RetrievalService:
         verify_graph: bool = False,
         search_terms: list[str] | None = None,
         disable_retry: bool = False,
+        wide_candidates: bool = False,
     ) -> RetrievalResponse:
         query_plan = self._plan_query(query, limit)
         candidate_limit = query_plan.candidate_limit
@@ -527,6 +551,12 @@ class RetrievalService:
         # Both channels are read-only.  Run them concurrently only when the
         # caller requested hybrid retrieval; the merge and ranking below remain
         # unchanged, so this reduces wall-clock time without changing results.
+        head_depth = 0
+        if semantic_allowed and retrieval_mode == "ab" and wide_candidates:
+            # Use a stable overlap window independent of requested display size.
+            # Keep the best direct match from the original precision window.
+            head_depth = self._plan_query(query, 5).candidate_limit
+            candidate_limit = query_plan.candidate_limit = 100
         if semantic_allowed:
             vector_state = "empty"
         if retrieval_mode == "ab" and semantic_allowed:
@@ -651,6 +681,8 @@ class RetrievalService:
             ),
             reverse=True,
         )
+        if semantic_items and 0 < head_depth < candidate_limit and candidates:
+            self._preserve_precision_head(candidates, head_depth, channel_weights)
         chunk_candidate_count = len(candidates)
         candidates = self._collapse_sources(candidates)
         rerank_status: RerankStatus = "not_needed"

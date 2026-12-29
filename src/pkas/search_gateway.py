@@ -31,6 +31,7 @@ class UnifiedSearchRequest(BaseModel):
     subject: str | None = Field(default=None, min_length=1, max_length=120)
     claims: list[CitedClaim] | None = Field(default=None, min_length=1, max_length=30)
     search_terms: list[str] = Field(default_factory=list, max_length=3)
+    wide_candidates: bool = Field(default=False, description="仅工作文件混合复查时扩大候选池")
 
     @field_validator("search_terms")
     @classmethod
@@ -61,6 +62,10 @@ def unified_search(system, request: UnifiedSearchRequest) -> dict:
             include_task_records=False,
             retrieval_mode=request.retrieval_mode,
             **({"verify_graph": True} if request.claims else {}),
+            **({"wide_candidates": True} if request.wide_candidates
+               and request.scopes == ["files"] and not request.subject and not request.claims
+               and not request.include_restricted and request.domain == "work"
+               and request.retrieval_mode == "ab" else {}),
             **({"search_terms": request.search_terms} if request.search_terms
                and request.scopes == ["files"] and not request.subject and not request.claims
                and not request.include_restricted and request.domain in (None, "work")

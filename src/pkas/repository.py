@@ -1347,7 +1347,9 @@ class Repository:
         source_name = clean.rsplit("\\", 1)[-1]
         if "." not in source_name:
             return []
-        clauses = ["s.status = 'indexed'", "lower(s.original_name) = lower(?)"]
+        clauses = [
+            "s.status = 'indexed'", "s.domain = c.domain", "lower(s.original_name) = lower(?)"
+        ]
         params: list[Any] = [source_name]
         if domain:
             clauses.append("c.domain = ?")
@@ -1357,7 +1359,7 @@ class Repository:
             clauses.append(scope_sql)
             params.extend(scope_params)
         if not include_restricted:
-            clauses.append("c.privacy <> 'restricted'")
+            clauses.append("c.privacy <> 'restricted' AND s.privacy <> 'restricted'")
         clauses.append("s.source_type NOT IN ('thread-summary','thread-journal')")
         if not include_codex_turns:
             clauses.append("s.source_type <> 'codex-turn'")
@@ -1490,7 +1492,7 @@ class Repository:
     ) -> list[dict[str, Any]]:
         if not expression:
             return []
-        clauses = ["s.status = 'indexed'"]
+        clauses = ["s.status = 'indexed'", "s.domain = c.domain"]
         params: list[Any] = [expression]
         if domain:
             clauses.append("c.domain = ?")
@@ -1500,7 +1502,7 @@ class Repository:
             clauses.append(scope_sql)
             params.extend(scope_params)
         if not include_restricted:
-            clauses.append("c.privacy <> 'restricted'")
+            clauses.append("c.privacy <> 'restricted' AND s.privacy <> 'restricted'")
         clauses.append("s.source_type NOT IN ('thread-summary','thread-journal')")
         if not include_codex_turns:
             clauses.append("s.source_type <> 'codex-turn'")
@@ -1562,8 +1564,10 @@ class Repository:
                     float(row["score"]),
                 )
             rows.sort(key=lambda item: (-item["local_relevance"], item["score"]))
-        for row in rows:
+        for rank, row in enumerate(rows, 1):
             row.pop("ranking_text", None)
+            # Keep the pre-collapse position: several chunks can belong to one file.
+            row["lexical_chunk_rank"] = rank
             self._annotate_evidence_status(row)
             row["match_strategy"] = "local_hint" if hints else (
                 "broad_local" if broad else "strict_fts"
@@ -1631,7 +1635,7 @@ class Repository:
         if rows:
             return self._merge_results(limit, exact_sources, rows, knowledge_results)
 
-        like_clauses = ["c.text_content LIKE ?", "s.status = 'indexed'"]
+        like_clauses = ["c.text_content LIKE ?", "s.status = 'indexed'", "s.domain = c.domain"]
         like_params: list[Any] = [f"%{query}%"]
         if domain:
             like_clauses.append("c.domain = ?")
@@ -1641,7 +1645,7 @@ class Repository:
             like_clauses.append(scope_sql)
             like_params.extend(scope_params)
         if not include_restricted:
-            like_clauses.append("c.privacy <> 'restricted'")
+            like_clauses.append("c.privacy <> 'restricted' AND s.privacy <> 'restricted'")
         like_clauses.append("s.source_type NOT IN ('thread-summary','thread-journal')")
         if not include_codex_turns:
             like_clauses.append("s.source_type <> 'codex-turn'")
@@ -1832,26 +1836,34 @@ class Repository:
         *,
         snippet_chars: int = 500,
         ranking_chars: int = 4000,
+        require_l3: bool = False,
     ) -> dict[str, dict[str, Any]]:
         clean_ids = list(dict.fromkeys(chunk_id for chunk_id in chunk_ids if chunk_id))
         if not clean_ids:
             return {}
         placeholders = ",".join("?" for _ in clean_ids)
+        scope = (
+            "AND json_extract(s.metadata_json, '$.requested_processing_level')='L3'"
+            if require_l3 else ""
+        )
         with self.database.connect() as connection:
             rows = connection.execute(
                 f"""
                 SELECT c.id AS chunk_id, c.document_id, c.source_id, c.sequence,
                        c.title, c.text_content, c.locator, c.domain, c.privacy,
                        c.block_id, c.chunk_kind, c.chunker_version, c.char_count,
-                       s.original_uri, s.vault_path, s.source_type
+                       s.original_uri, s.vault_path, s.source_type, s.privacy AS source_privacy
                 FROM chunks c JOIN sources s ON s.id=c.source_id
-                WHERE c.id IN ({placeholders}) AND s.status='indexed'
+                WHERE c.id IN ({placeholders}) AND s.status='indexed' AND s.domain=c.domain
+                  {scope}
                 """,
                 clean_ids,
             ).fetchall()
         items: dict[str, dict[str, Any]] = {}
         for row in rows:
             item = dict(row)
+            if item.pop("source_privacy") == "restricted":
+                item["privacy"] = "restricted"
             text = str(item.pop("text_content"))
             item["snippet"] = text[:snippet_chars]
             item["ranking_text"] = text[:ranking_chars]

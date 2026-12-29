@@ -672,7 +672,12 @@ class QdrantVectorIndex:
         except Exception:
             return VectorSearchResult([], "warning", "Qdrant 语义检索失败，已使用全文检索。")
         chunk_ids = [str((point.payload or {}).get("chunk_id") or "") for point in response.points]
-        hydrated = self.repository.hydrate_chunks(chunk_ids)
+        # A point can outlive a revoked permission, moved file or L3 downgrade.
+        # Filter and read the live metadata in the same SQLite statement.
+        hydrated = self.repository.hydrate_chunks(
+            chunk_ids, require_l3=self.settings.embedding_scope == "selected_l3",
+        )
+        permitted = set(source_ids) if source_ids is not None else None
         items: list[dict[str, Any]] = []
         for point in response.points:
             payload = dict(point.payload or {})
@@ -683,7 +688,12 @@ class QdrantVectorIndex:
             privacy = str(item.get("privacy") or "private")
             if not include_restricted and privacy == "restricted":
                 continue
-            if item.get("source_type") in {"thread-summary", "thread-journal"}:
+            if (item.get("source_type") in {"codex-turn", "thread-summary", "thread-journal"}
+                    or (domain and item["domain"] != domain)
+                    or (source_type and item["source_type"] != source_type)
+                    or (permitted is not None and item["source_id"] not in permitted)
+                    or payload.get("source_id") != item["source_id"]
+                    or payload.get("document_id") != item["document_id"]):
                 continue
             item.pop("ranking_text", None)
             item.update(

@@ -143,6 +143,7 @@ def envelope(
         "文件按既有配置调用Embedding和重排API。"
         "助手回答在采集层已排除；include_unverified_claims 仅为旧客户端兼容参数。"
         "提供 workspace_path 时只返回该项目及其子目录来源，避免跨项目误召回。"
+        "工作文件混合检索不足时用 domain=work 和 wide_candidates=true 复查，保留原证据。"
         "subject 约束引文对象；带 claims=[{text:逐字引文,evidence_id:引文编号}] "
         "时只在本机复查，返回 retrieval.grounding.verification。"
     ),
@@ -164,6 +165,7 @@ def search_knowledge(
     retrieval_mode: Literal["a", "b", "ab"] = "ab",
     practice_mode: Literal["auto", "on", "off"] = "auto",
     search_terms: list[str] | None = None,
+    wide_candidates: bool = False,
 ) -> dict[str, Any]:
     response = unified_search(
         system(),
@@ -175,6 +177,7 @@ def search_knowledge(
             retrieval_mode=retrieval_mode,
             practice_mode=practice_mode,
             search_terms=search_terms or [],
+            wide_candidates=wide_candidates,
             domain=domain,
             limit=max(1, min(limit, 50)),
             include_restricted=include_restricted,
